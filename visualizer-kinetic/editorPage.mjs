@@ -87,33 +87,9 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
     frame.srcdoc = withBase(editorHtml);
     wrap.appendChild(frame);
 
-    // 浮层铺满整窗，把宿主导航挡住了：留一颗自己的返回钮。
-    const backBtn = document.createElement('button');
-    backBtn.type = 'button';
-    backBtn.textContent = '←';
-    backBtn.title = '关闭操作台';
-    backBtn.style.cssText = [
-        'position:fixed',
-        'left:12px',
-        'top:10px',
-        'z-index:2147483647',
-        'width:44px',
-        'height:44px',
-        'padding:0',
-        'border:1px solid rgba(255,255,255,.24)',
-        'border-radius:22px',
-        'background:rgba(0,0,0,.78)',
-        'color:#fff',
-        'font-size:20px',
-        'line-height:42px',
-        'text-align:center',
-        'cursor:pointer',
-        'backdrop-filter:blur(10px)',
-        'box-shadow:0 4px 16px rgba(0,0,0,.45)',
-    ].join(';');
-    backBtn.addEventListener('pointerenter', () => { backBtn.style.background = 'rgba(40,40,44,.9)'; });
-    backBtn.addEventListener('pointerleave', () => { backBtn.style.background = 'rgba(0,0,0,.78)'; });
-    wrap.appendChild(backBtn);
+    // 浮层铺满整窗，返回只留 Esc：不再放箭头钮（点它容易误触页面内容，而且焦点在页面里时也点不到）。
+    // Esc 要「一定能退回」，所以外层窗口和页面内部各挂一份捕获监听：焦点落在 iframe 里时，
+    // keydown 不会冒泡到外层，只挂外层会漏。
 
     const disposers = [];
     let ready = false;
@@ -233,22 +209,68 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
         disposers.forEach((fn) => { try { fn(); } catch { /* 忽略 */ } });
         window.removeEventListener('message', onMessage);
         window.removeEventListener('keydown', onKeydown, true);
+        window.removeEventListener('keyup', onKeydown, true);
         if (channel) channel.close();
         wrap.remove();
     };
 
+    const isEsc = (event) => event.key === 'Escape' || event.key === 'Esc' || event.code === 'Escape' || event.keyCode === 27;
+
     const onKeydown = (event) => {
-        if (event.key !== 'Escape') return;
+        if (!isEsc(event)) return;
         event.preventDefault();
         event.stopPropagation();
         close();
     };
 
-    backBtn.addEventListener('pointerdown', (event) => {
-        event.preventDefault();
-        close();
-    });
+    /* ---- 关闭：Esc（外层 + 页面内双挂） ---- */
+    let innerCleanup = null;
+    let boundDoc = null;
+    const bindInnerEsc = () => {
+        try {
+            const innerWindow = frame.contentWindow;
+            const innerDoc = frame.contentDocument;
+            if (!innerWindow || !innerDoc) return false;
+            // 同一个 document 已经挂过就不再重挂；srcdoc 载入会换掉 document，这里靠比对照出来。
+            if (boundDoc === innerDoc && innerCleanup) return true;
+            innerCleanup?.();
+            innerCleanup = null;
+            // 捕获阶段挂 window 与 document：页面自己的快捷键、输入框都拦不掉这一下。
+            innerWindow.addEventListener('keydown', onKeydown, true);
+            innerWindow.addEventListener('keyup', onKeydown, true);
+            innerDoc.addEventListener('keydown', onKeydown, true);
+            innerDoc.addEventListener('keyup', onKeydown, true);
+            innerCleanup = () => {
+                try {
+                    innerWindow.removeEventListener('keydown', onKeydown, true);
+                    innerWindow.removeEventListener('keyup', onKeydown, true);
+                    innerDoc.removeEventListener('keydown', onKeydown, true);
+                    innerDoc.removeEventListener('keyup', onKeydown, true);
+                } catch { /* 页面已经拆掉，忽略 */ }
+            };
+            boundDoc = innerDoc;
+            return true;
+        } catch {
+            return false;
+        }
+    };
+
     window.addEventListener('keydown', onKeydown, true);
+    window.addEventListener('keyup', onKeydown, true);
+    // 初始的 about:blank 会被 srcdoc 顶掉，所以 load 时再重挂一遍，挂到真正的页面 document 上。
+    frame.addEventListener('load', () => {
+        boundDoc = null;
+        innerCleanup?.();
+        innerCleanup = null;
+        bindInnerEsc();
+    });
+    bindInnerEsc();
+    // 兜底：页面自己重建 document 时 250ms 内重挂，覆盖打开/一键生成后的焦点切换。
+    const bindTimer = window.setInterval(() => { bindInnerEsc(); }, 250);
+    disposers.push(() => {
+        window.clearInterval(bindTimer);
+        innerCleanup?.();
+    });
 
     disposers.push(destroy);
 

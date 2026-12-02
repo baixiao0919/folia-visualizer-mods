@@ -4,10 +4,12 @@
 
 | 目录 | 模组 id | 版本 | 说明 |
 | --- | --- | --- | --- |
-| `visualizer-kinetic/` | `visualizer-kinetic` | 1.0.3 | 「文字PV」：JIZURA 引擎的整页编辑台 |
+| `visualizer-kinetic/` | `visualizer-kinetic` | 1.0.4 | 「文字PV」：JIZURA 引擎的整页编辑台 |
 | `visualizer-prompt/` | `visualizer-prompt` | 1.0.3 | 「提示词」：逐词打字加残影的歌词样式 |
 
 ## 更新记录
+
+- 1.0.4（文字PV）：编辑台返回只留 Esc，去掉左上角 ← 箭头钮；Esc 改成外层窗口 + 页面内部双挂捕获监听，焦点在编辑台里也能关。Folia 0.8.2 实机验证。
 
 - 1.0.3（文字PV）：修「编辑台改完没自动存到这首歌、回播放页不生效」。编辑台按 `source:id` 存、渲染页按 `歌名|歌手` 取，广播在键校验处被丢掉。改为双键存写 + 歌词正文兜底匹配，关台后强制重放存盘工程，注入失败自动重试。Folia 0.8.2 实机验证。
 
