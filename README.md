@@ -4,12 +4,14 @@
 
 | 目录 | 模组 id | 版本 | 说明 |
 | --- | --- | --- | --- |
-| `visualizer-kinetic/` | `visualizer-kinetic` | 1.0.5 | 「文字PV」：JIZURA 引擎的整页编辑台 |
+| `visualizer-kinetic/` | `visualizer-kinetic` | 1.0.6 | 「文字PV」：JIZURA 引擎的整页编辑台 |
 | `visualizer-prompt/` | `visualizer-prompt` | 1.0.3 | 「提示词」：逐词打字加残影的歌词样式 |
 
 ## 更新记录
 
-- 1.0.5（文字PV）：补安卓返回——编辑台压一条 history 记录，系统返回/全面屏手势直接关台；另有左缘内划与触屏端「返回」胶囊兜底；全面屏按 safe-area 让出手势条。桌面 Esc 不变。Folia 0.8.2 实机验证。
+- 1.0.6（文字PV）：去掉触屏端右上角「返回」胶囊；返回改成左右两缘都能内划（各 28px 起手、64px 触发），系统返回仍走 history。桌面 Esc 不变。
+
+- 1.0.5（文字PV）：补安卓返回——编辑台压一条 history 记录，系统返回/全面屏手势直接关台；另挂了边缘内划兜底；全面屏按 safe-area 让出手势条。桌面 Esc 不变。Folia 0.8.2 实机验证。
 
 - 1.0.4（文字PV）：编辑台返回只留 Esc，去掉左上角 ← 箭头钮；Esc 改成外层窗口 + 页面内部双挂捕获监听，焦点在编辑台里也能关。Folia 0.8.2 实机验证。
 

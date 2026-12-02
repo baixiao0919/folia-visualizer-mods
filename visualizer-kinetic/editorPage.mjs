@@ -88,32 +88,7 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
     frame.srcdoc = withBase(editorHtml);
     wrap.appendChild(frame);
 
-    // 触屏设备再补一颗「返回」：系统返回手势、左缘滑动都可能被壳或系统手势吃掉，
-    // 手机上总得留一个百分百能点到的出口。鼠标环境不显示。
-    let touchExit = null;
-    if (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) {
-        touchExit = document.createElement('button');
-        touchExit.type = 'button';
-        touchExit.textContent = '返回';
-        touchExit.style.cssText = [
-            'position:fixed',
-            'top:calc(10px + env(safe-area-inset-top, 0px))',
-            'right:calc(12px + env(safe-area-inset-right, 0px))',
-            'z-index:2147483647',
-            'height:40px',
-            'padding:0 16px',
-            'border:1px solid rgba(255,255,255,.28)',
-            'border-radius:20px',
-            'background:rgba(0,0,0,.72)',
-            'color:#fff',
-            'font-size:14px',
-            'letter-spacing:.02em',
-            'backdrop-filter:blur(10px)',
-            'cursor:pointer',
-        ].join(';');
-        touchExit.addEventListener('click', () => { close(); });
-        wrap.appendChild(touchExit);
-    }
+    // 返回只走手势与 Esc，不放任何悬浮按钮：左右两侧边缘往内划都能关台，中间照常编辑。
 
     // 浮层铺满整窗，返回只留 Esc：不再放箭头钮（点它容易误触页面内容，而且焦点在页面里时也点不到）。
     // Esc 要「一定能退回」，所以外层窗口和页面内部各挂一份捕获监听：焦点落在 iframe 里时，
@@ -145,14 +120,25 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
         } catch { /* 忽略 */ }
     });
 
-    // 没有把返回转给 history 的壳（三键导航、老 WebView）：左缘往内划也关掉。
+    // 没有把返回转给 history 的壳（三键导航、老 WebView）：屏幕左右边缘往内划也能关掉。
     let swipe = null;
     const EDGE = 28;
+    const viewWidth = (target) => {
+        if (target && target.documentElement) return target.documentElement.clientWidth || window.innerWidth;
+        return (target && target.clientWidth) || window.innerWidth;
+    };
     const onSwipeStart = (event) => {
         const point = event.touches && event.touches[0];
         if (!point) return;
-        if (point.clientX > EDGE) return;
-        swipe = { x: point.clientX, y: point.clientY, at: Date.now() };
+        const width = viewWidth(event.currentTarget);
+        // 起手点在左缘 → 往右划；在右缘 → 往左划。
+        if (point.clientX <= EDGE) {
+            swipe = { x: point.clientX, y: point.clientY, at: Date.now(), side: 'left' };
+        } else if (point.clientX >= width - EDGE) {
+            swipe = { x: point.clientX, y: point.clientY, at: Date.now(), side: 'right' };
+        } else {
+            swipe = null;
+        }
     };
     const onSwipeMove = (event) => {
         if (!swipe) return;
@@ -160,10 +146,12 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
         if (!point) return;
         const dx = point.clientX - swipe.x;
         const dy = Math.abs(point.clientY - swipe.y);
-        if (dx > 64 && dy < 70 && Date.now() - swipe.at < 900) {
+        const elapsed = Date.now() - swipe.at;
+        const inward = swipe.side === 'left' ? dx > 64 : dx < -64;
+        if (inward && dy < 70 && elapsed < 900) {
             swipe = null;
             close();
-        } else if (dy > 90 || dx < -30 || Date.now() - swipe.at > 900) {
+        } else if (dy > 90 || elapsed > 900 || (swipe.side === 'left' ? dx < -30 : dx > 30)) {
             swipe = null;
         }
     };
