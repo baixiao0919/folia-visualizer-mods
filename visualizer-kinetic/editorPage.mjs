@@ -76,7 +76,8 @@ const themePayload = (theme) => (theme ? {
 export const mountEditorOverlay = (folium, container, options = {}) => {
     const close = typeof options.onClose === 'function' ? options.onClose : () => undefined;
     const wrap = document.createElement('div');
-    wrap.style.cssText = 'position:absolute;inset:0;overflow:hidden;background:#0b0b0c;';
+    // 全面屏手机：底部手势条会盖住操作台的走带条，这里让出 safe-area，整页缩到可用区域内。
+    wrap.style.cssText = 'position:absolute;top:0;left:0;right:0;bottom:env(safe-area-inset-bottom, 0px);overflow:hidden;background:#0b0b0c;';
     container.appendChild(wrap);
 
     const frame = document.createElement('iframe');
@@ -87,6 +88,33 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
     frame.srcdoc = withBase(editorHtml);
     wrap.appendChild(frame);
 
+    // 触屏设备再补一颗「返回」：系统返回手势、左缘滑动都可能被壳或系统手势吃掉，
+    // 手机上总得留一个百分百能点到的出口。鼠标环境不显示。
+    let touchExit = null;
+    if (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) {
+        touchExit = document.createElement('button');
+        touchExit.type = 'button';
+        touchExit.textContent = '返回';
+        touchExit.style.cssText = [
+            'position:fixed',
+            'top:calc(10px + env(safe-area-inset-top, 0px))',
+            'right:calc(12px + env(safe-area-inset-right, 0px))',
+            'z-index:2147483647',
+            'height:40px',
+            'padding:0 16px',
+            'border:1px solid rgba(255,255,255,.28)',
+            'border-radius:20px',
+            'background:rgba(0,0,0,.72)',
+            'color:#fff',
+            'font-size:14px',
+            'letter-spacing:.02em',
+            'backdrop-filter:blur(10px)',
+            'cursor:pointer',
+        ].join(';');
+        touchExit.addEventListener('click', () => { close(); });
+        wrap.appendChild(touchExit);
+    }
+
     // 浮层铺满整窗，返回只留 Esc：不再放箭头钮（点它容易误触页面内容，而且焦点在页面里时也点不到）。
     // Esc 要「一定能退回」，所以外层窗口和页面内部各挂一份捕获监听：焦点落在 iframe 里时，
     // keydown 不会冒泡到外层，只挂外层会漏。
@@ -94,6 +122,62 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
     const disposers = [];
     let ready = false;
     let closed = false;
+
+    /* ---- 安卓返回：历史记录 + 左缘滑动 ---- */
+    // WebView 的系统返回键/全面屏滑动手势，多数实现是走 history.back()。
+    // 所以打开编辑台时压一条历史记录：系统返回 → popstate → 关台，回到播放页。
+    const HISTORY_KEY = '__kineticEditor';
+    const historyId = `kinetic-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+    let pushedHistory = false;
+    const onPopState = () => { close(); };
+    try {
+        history.pushState({ ...(history.state || {}), [HISTORY_KEY]: historyId }, '', location.href);
+        pushedHistory = true;
+        window.addEventListener('popstate', onPopState);
+    } catch {
+        // 个别 WebView 禁 pushState：下面左缘滑动仍然可用
+    }
+    disposers.push(() => {
+        window.removeEventListener('popstate', onPopState);
+        // 正常关闭时把这条历史记录退掉，别让用户按两次返回才退出页面。
+        try {
+            if (pushedHistory && history.state && history.state[HISTORY_KEY] === historyId) history.back();
+        } catch { /* 忽略 */ }
+    });
+
+    // 没有把返回转给 history 的壳（三键导航、老 WebView）：左缘往内划也关掉。
+    let swipe = null;
+    const EDGE = 28;
+    const onSwipeStart = (event) => {
+        const point = event.touches && event.touches[0];
+        if (!point) return;
+        if (point.clientX > EDGE) return;
+        swipe = { x: point.clientX, y: point.clientY, at: Date.now() };
+    };
+    const onSwipeMove = (event) => {
+        if (!swipe) return;
+        const point = event.touches && event.touches[0];
+        if (!point) return;
+        const dx = point.clientX - swipe.x;
+        const dy = Math.abs(point.clientY - swipe.y);
+        if (dx > 64 && dy < 70 && Date.now() - swipe.at < 900) {
+            swipe = null;
+            close();
+        } else if (dy > 90 || dx < -30 || Date.now() - swipe.at > 900) {
+            swipe = null;
+        }
+    };
+    const onSwipeEnd = () => { swipe = null; };
+    wrap.addEventListener('touchstart', onSwipeStart, { passive: true });
+    wrap.addEventListener('touchmove', onSwipeMove, { passive: true });
+    wrap.addEventListener('touchend', onSwipeEnd, { passive: true });
+    wrap.addEventListener('touchcancel', onSwipeEnd, { passive: true });
+    disposers.push(() => {
+        wrap.removeEventListener('touchstart', onSwipeStart);
+        wrap.removeEventListener('touchmove', onSwipeMove);
+        wrap.removeEventListener('touchend', onSwipeEnd);
+        wrap.removeEventListener('touchcancel', onSwipeEnd);
+    });
 
     const playback = folium.playback.getState();
     const songKeys = resolveSongKeys(playback.song);
@@ -240,12 +324,21 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
             innerWindow.addEventListener('keyup', onKeydown, true);
             innerDoc.addEventListener('keydown', onKeydown, true);
             innerDoc.addEventListener('keyup', onKeydown, true);
+            // 左缘滑动：iframe 铺满浮层，触摸事件全落在页面里，外层收不到，得挂到页面上。
+            innerDoc.addEventListener('touchstart', onSwipeStart, { passive: true, capture: true });
+            innerDoc.addEventListener('touchmove', onSwipeMove, { passive: true, capture: true });
+            innerDoc.addEventListener('touchend', onSwipeEnd, { passive: true, capture: true });
+            innerDoc.addEventListener('touchcancel', onSwipeEnd, { passive: true, capture: true });
             innerCleanup = () => {
                 try {
                     innerWindow.removeEventListener('keydown', onKeydown, true);
                     innerWindow.removeEventListener('keyup', onKeydown, true);
                     innerDoc.removeEventListener('keydown', onKeydown, true);
                     innerDoc.removeEventListener('keyup', onKeydown, true);
+                    innerDoc.removeEventListener('touchstart', onSwipeStart, { capture: true });
+                    innerDoc.removeEventListener('touchmove', onSwipeMove, { capture: true });
+                    innerDoc.removeEventListener('touchend', onSwipeEnd, { capture: true });
+                    innerDoc.removeEventListener('touchcancel', onSwipeEnd, { capture: true });
                 } catch { /* 页面已经拆掉，忽略 */ }
             };
             boundDoc = innerDoc;
