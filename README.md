@@ -4,8 +4,8 @@
 
 | 目录 | 模组 id | 版本 | 说明 |
 | --- | --- | --- | --- |
-| `visualizer-kinetic/` | `visualizer-kinetic` | 1.0.1 | 「文字PV」：JIZURA 引擎的整页编辑台 |
-| `visualizer-prompt/` | `visualizer-prompt` | 1.0.0 | 「提示词」：逐词打字加残影的歌词样式 |
+| `visualizer-kinetic/` | `visualizer-kinetic` | 1.0.2 | 「文字PV」：JIZURA 引擎的整页编辑台 |
+| `visualizer-prompt/` | `visualizer-prompt` | 1.0.1 | 「提示词」：逐词打字加残影的歌词样式 |
 
 ## 安装
 
