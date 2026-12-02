@@ -5,7 +5,11 @@
 | 目录 | 模组 id | 版本 | 说明 |
 | --- | --- | --- | --- |
 | `visualizer-kinetic/` | `visualizer-kinetic` | 1.0.2 | 「文字PV」：JIZURA 引擎的整页编辑台 |
-| `visualizer-prompt/` | `visualizer-prompt` | 1.0.1 | 「提示词」：逐词打字加残影的歌词样式 |
+| `visualizer-prompt/` | `visualizer-prompt` | 1.0.2 | 「提示词」：逐词打字加残影的歌词样式 |
+
+## 更新记录
+
+- 1.0.2（提示词）：修「字和横线不居中」。下划线改为按字身实际墨迹宽度绘制，两侧留白对称；字的位置不再多减一次纹理 padding。Folia 0.8.2 实机逐词实测，左右留白从 `0~3 / 10~14 px` 变为 `4~5 / 4~6 px`。
 
 ## 安装
 
