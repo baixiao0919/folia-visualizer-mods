@@ -46,19 +46,42 @@ export const readKineticProject = (songKey) => {
   return entry && entry.project ? entry.project : null;
 };
 
+/**
+ * 多键读取：同一个歌可能有两种键（带来源 id 的、只有歌名+歌手的），哪个新用哪个。
+ * 0.8.x 里舞台拿到的 song 常常没有 id，而播放状态里的有，两边键对不上就是「存了没读到」。
+ */
+export const readKineticProjectMany = (songKeys) => {
+  const keys = (Array.isArray(songKeys) ? songKeys : [songKeys]).filter(Boolean).map(String);
+  if (!keys.length) return null;
+  const map = readMap();
+  let best = null;
+  for (const key of keys) {
+    const entry = map[key];
+    if (!entry || !entry.project) continue;
+    if (!best || (entry.at || 0) > (best.at || 0)) best = entry;
+  }
+  return best ? best.project : null;
+};
+
 /** 记住这首歌的工程。传 null 表示清掉。 */
 export const writeKineticProject = (songKey, project) => {
   if (!songKey) return;
+  writeKineticProjectMany([songKey], project);
+};
+
+/** 一次写多个键：两个键都存一份，之后无论哪边先读到都对得上。 */
+export const writeKineticProjectMany = (songKeys, project) => {
+  const keys = (Array.isArray(songKeys) ? songKeys : [songKeys]).filter(Boolean).map(String);
+  if (!keys.length) return;
   const map = readMap();
-  if (project === null) {
-    delete map[String(songKey)];
-    writeMap(map);
-    return;
+  const at = Date.now();
+  for (const key of keys) {
+    if (project === null) delete map[key];
+    else map[key] = { at, project };
   }
-  map[String(songKey)] = { at: Date.now(), project };
-  const keys = Object.keys(map);
-  if (keys.length > MAX_ENTRIES) {
-    keys.sort((a, b) => map[b].at - map[a].at)
+  const allKeys = Object.keys(map);
+  if (allKeys.length > MAX_ENTRIES) {
+    allKeys.sort((a, b) => map[b].at - map[a].at)
       .slice(MAX_ENTRIES)
       .forEach((key) => { delete map[key]; });
   }

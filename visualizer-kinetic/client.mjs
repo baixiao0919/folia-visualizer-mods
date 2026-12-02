@@ -13,7 +13,7 @@
 // 点开后是一层自建全屏浮层。原版单文件版 editor.html 同样走 srcdoc，
 // 打开时把当前歌词与已存工程注进去，改动经 BroadcastChannel 回到这里，再转给渲染页。
 
-import { readKineticProject } from './projectMemory.mjs';
+import { readKineticProject, readKineticProjectMany } from './projectMemory.mjs';
 import { mountEditorOverlay } from './editorPage.mjs';
 import { renderHtml } from './renderPage.mjs';
 
@@ -46,6 +46,31 @@ const resolveSongKey = (song) => {
     if (!title) return null;
     return `${title}|${song.artist || ''}`;
 };
+
+/**
+ * 同一首歌能算出的所有键，按「最稳」排序。
+ *
+ * 0.8.x 里舞台拿到的 song 常常只有歌名+歌手（没有 source/id），而播放状态里两个都有，
+ * 于是编辑台存到 `fnmusic:xxx`、舞台却按 `歌名|歌手` 去读 —— 两边键不相等，改完就「存了没生效」。
+ * 所以键不写死一个：读的时候挨个试、写的时候全都写，谁先到都对得上。
+ */
+const resolveSongKeys = (song) => {
+    if (!song) return [];
+    const keys = [];
+    const title = String(song.title || '').trim();
+    if (title) keys.push(`${title}|${String(song.artist || '').trim()}`);
+    if (song.source && song.id) keys.push(`${song.source}:${song.id}`);
+    return keys;
+};
+
+/** 歌词只按「去掉时间轴之后的正文」比对：同一首歌两边拼 LRC 的细节可能不一样。 */
+const lyricText = (text) => String(text || '')
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^\[[^\]]*\]/, '').trim())
+    .filter(Boolean)
+    .join('\u0001');
+
+const sameLyrics = (a, b) => Boolean(a) && Boolean(b) && lyricText(a) === lyricText(b);
 
 /** 主题字体：取字体栈里第一个「真字体名」，通用关键字注册不进引擎。 */
 const resolveFontFamily = (folium, theme) => {
@@ -86,6 +111,8 @@ const openEditor = (folium, source) => {
         host.remove();
         editorOverlay = null;
         try { stageBridge?.pause(false); } catch (error) { console.warn('[kinetic] 恢复舞台失败', error); }
+        // 广播可能因为键/时序没落到渲染页：关台后从存盘再推一次，保证「改完就生效」。
+        try { stageBridge?.refresh?.(); } catch (error) { console.warn('[kinetic] 重放工程失败', error); }
     };
 
     handle = mountEditorOverlay(folium, host, {
@@ -119,11 +146,12 @@ const mountKinetic = (folium, container, ctx) => {
     frame.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;border:0;pointer-events:none;';
     wrap.appendChild(frame);
 
-    const songKey = resolveSongKey(ctx.song);
+    const songKeys = resolveSongKeys(ctx.song);
+    const songKey = songKeys[0] || null;
     const lrc = toLrc(ctx.lines);
     const theme = ctx.getTheme();
     const fontFamily = resolveFontFamily(folium, theme);
-    const saved = readKineticProject(songKey);
+    const saved = readKineticProjectMany(songKeys);
 
     /* ---- 工程：存过的优先（用户在编辑台调过），否则用主题四色与字体 ---- */
     let project = {
@@ -199,7 +227,7 @@ const mountKinetic = (folium, container, ctx) => {
     /** 存下来的 plan：与当前歌词一致、且与容器比例相符才还原。 */
     const restorePlan = () => {
         if (!ready || !saved?.plan) return;
-        if (saved.sourceLyrics !== lrc) return;
+        if (!sameLyrics(saved.sourceLyrics, lrc)) return;
         const planW = Number(saved.plan.W);
         const planH = Number(saved.plan.H);
         const vp = viewport();
@@ -213,6 +241,18 @@ const mountKinetic = (folium, container, ctx) => {
         // 歌曲身份先于 plan 到达；否则渲染页仍持有上一首，会正确拒掉这份新 plan。
         sendProject(true);
         post({ type: 'plan', songKey, sourceLyrics: lrc, plan: saved.plan, time: ctx.lyricTime.get(), playing: !ctx.isPaused() });
+    };
+
+    /** 关掉操作台后强制重放最新存盘工程：不依赖广播时序，存了就一定能看到。 */
+    bridge.refresh = () => {
+        const latest = readKineticProjectMany(songKeys);
+        if (!latest) return;
+        const { plan, ...params } = latest;
+        project = { ...project, ...params, lyrics: lrc, sourceLyrics: lrc };
+        sendProject(true);
+        if (plan) {
+            post({ type: 'plan', songKey, sourceLyrics: lrc, plan, time: ctx.lyricTime.get(), playing: !ctx.isPaused() });
+        }
     };
 
     /* ---- 接收渲染页的握手机 ---- */
@@ -249,13 +289,20 @@ const mountKinetic = (folium, container, ctx) => {
         channel = new BroadcastChannel('kinetic-project');
         channel.onmessage = (event) => {
             const data = event.data;
-            if (!data || data.songKey !== songKey) return;
+            if (!data) return;
+            // 键可能对不上（舞台的 song 没 id、播放状态的有）：键相等，或歌词正文相同，都算同一首。
+            const keyHit = songKeys.includes(String(data.songKey));
+            const lyrHit = sameLyrics(
+                data.type === 'plan' ? data.sourceLyrics : (data.project && data.project.sourceLyrics),
+                lrc,
+            );
+            if (!keyHit && !lyrHit) return;
+
             if (data.type === 'plan' && data.plan) {
-                if (data.sourceLyrics !== lrc) return;
                 post({
                     type: 'plan',
-                    songKey: data.songKey,
-                    sourceLyrics: data.sourceLyrics,
+                    songKey,
+                    sourceLyrics: lrc,
                     plan: data.plan,
                     time: ctx.lyricTime.get(),
                     playing: !ctx.isPaused(),
@@ -263,8 +310,7 @@ const mountKinetic = (folium, container, ctx) => {
                 return;
             }
             if (data.type !== 'project' || !data.project) return;
-            if (data.project.sourceLyrics !== lrc) return;
-            project = { ...project, ...data.project };
+            project = { ...project, ...data.project, lyrics: lrc, sourceLyrics: lrc };
             sendProject(true);
         };
     }

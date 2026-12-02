@@ -9,7 +9,7 @@
 //   2. 页面每 500ms 回一份快照 → 落进工程库，并广播给正在放的渲染页；
 //   3. 播放器的进度/播放态与页面的控制条互相同步。
 
-import { readKineticProject, writeKineticProject } from './projectMemory.mjs';
+import { readKineticProjectMany, writeKineticProjectMany } from './projectMemory.mjs';
 import { editorHtml } from './editorPageHtml.mjs';
 
 /** 页内相对资源（./editor-host.js 等）的落点：模组自己目录下的 jizura/。 */
@@ -37,6 +37,16 @@ const resolveSongKey = (song) => {
     const title = song.title || '';
     if (!title) return null;
     return `${title}|${song.artist || ''}`;
+};
+
+/** 与舞台同一套「多键」规则：歌名键在前、id 键在后，存读都覆盖两种。 */
+const resolveSongKeys = (song) => {
+    if (!song) return [];
+    const keys = [];
+    const title = String(song.title || '').trim();
+    if (title) keys.push(`${title}|${String(song.artist || '').trim()}`);
+    if (song.source && song.id) keys.push(`${song.source}:${song.id}`);
+    return keys;
 };
 
 const resolveFontFamily = (theme) => {
@@ -110,7 +120,8 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
     let closed = false;
 
     const playback = folium.playback.getState();
-    const songKey = resolveSongKey(playback.song);
+    const songKeys = resolveSongKeys(playback.song);
+    const songKey = songKeys[0] || null;
     const lines = folium.lyrics.getLines();
     const lrc = toLrc(lines);
     const theme = options.theme || null;
@@ -123,10 +134,11 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
     /** 把歌词与存过的工程注进去；页面没就绪就等它的 ready。 */
     const sendInject = () => {
         if (!ready) return;
-        const saved = readKineticProject(songKey) || {};
+        const saved = readKineticProjectMany(songKeys) || {};
         post({
             type: 'inject',
             songKey,
+            songKeys,
             lrc,
             // 存过的工程原样带上：风格、比例、fx、配色、字体、手动时间、逐字覆写都在里面。
             project: saved,
@@ -156,11 +168,12 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
             const project = data.project;
             if (!project || !songKey) return;
             // plan 一并存：下次放这首歌能直接复用这份排版，不用引擎再算。
-            writeKineticProject(songKey, { ...project, plan: data.plan || project.plan || null });
+            // 两个键都写：舞台的 song 可能没有 id，只写 id 键就会「存了但播放页读不到」。
+            writeKineticProjectMany(songKeys, { ...project, plan: data.plan || project.plan || null });
             if (channel) {
-                channel.postMessage({ type: 'project', songKey, project });
+                channel.postMessage({ type: 'project', songKey, songKeys, project });
                 if (data.plan) {
-                    channel.postMessage({ type: 'plan', songKey, sourceLyrics: lrc, plan: data.plan });
+                    channel.postMessage({ type: 'plan', songKey, songKeys, sourceLyrics: lrc, plan: data.plan });
                 }
             }
             return;

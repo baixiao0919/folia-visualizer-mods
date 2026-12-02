@@ -98,11 +98,11 @@
             J.uiApi.replan();
             J.uiApi.syncUI();
 
-            // 原版把词写进 #lyrics 这个 textarea；值没跟上说明注入没生效，重试。
+            // 原版把词写进 #lyrics 这个 textarea。值没跟上只是「歌词没替换成功」，
+            // 版式参数已经注进去了 —— 照样允许采集，否则用户改的东西一个字都存不下来。
             const area = document.getElementById('lyrics');
             if (area && area.value && lrcLines(area.value).join('\n') !== lrcLines(lrc).join('\n')) {
-                state.injecting = false;
-                return false;
+                console.warn('[kinetic-editor] 歌词文本未替换（版式已注入，采集继续）');
             }
             // 不让它自己播：时间轴由外层（Folia 播放器）驱动。
             J.uiApi.pause?.();
@@ -196,7 +196,18 @@
             state.lrc = String(data.lrc || '');
             // 注入前先把歌词与时间归零，免得上一首的残局被当成这一首的初始状态存下来。
             state.lastTime = null;
-            inject(data);
+            // 引擎还没起完就重试：原来注入失败就彻底不采集了，用户改了也不会存。
+            let tries = 0;
+            const attempt = () => {
+                if (inject(data)) return;
+                tries += 1;
+                if (tries >= 6) {
+                    console.warn('[kinetic-editor] 注入多次失败，编辑台的改动可能不会保存');
+                    return;
+                }
+                window.setTimeout(attempt, 400);
+            };
+            attempt();
             return;
         }
         if (!isReady(J)) return;
