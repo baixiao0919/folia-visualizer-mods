@@ -4,6 +4,14 @@
 
 # Folia 歌词样式模组（文字PV / 提示词）
 
+<p align="center">
+  <img src="assets/badges/kinetic-version.png" height="22" alt="kinetic 1.0.19">
+  <img src="assets/badges/prompt-version.png" height="22" alt="prompt 1.0.8">
+  <img src="assets/badges/folia.png" height="22" alt="Folia >= 0.8.0">
+  <img src="assets/badges/folium.png" height="22" alt="Folium 2.1">
+  <img src="assets/badges/license.png" height="22" alt="MIT">
+</p>
+
 两个模组，两种完全不同的歌词语言。一个把 JIZURA 的整页编辑台搬进 Folia，播放页点一下就换一版画面；一个把逐词打字、残影飞出、镜头推近做成一张极简的歌词卡片。各自独立安装、独立启用、独立卸载。
 
 源码同时提交到 [folium-compound](https://github.com/chthollyphile/folium-compound) 审查收录（`#263` 文字PV / `#264` 提示词）。
