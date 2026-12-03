@@ -292,8 +292,15 @@ const CHIP_CLASS = [
     'disabled:cursor-not-allowed',
 ].join(' ');
 
-/** 空闲态：一枚星芒图标（和播放条那排小按钮同尺寸）。 */
-const CHIP_ICON = `<svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4.2l1.35 3.85L16.2 9.4l-3.85 1.35L11 14.6l-1.35-3.85L5.8 9.4l3.85-1.35L11 4.2z"/><path d="M17.6 13.6l.85 2.35 2.35.85-2.35.85-.85 2.35-.85-2.35-2.35-.85 2.35-.85.85-2.35z"/></svg>`;
+/** 面板变量抄不到时的兜底（与当前面板这套观感一致：7% 底、12% 悬停底、62% 字）。 */
+const PANEL_VAR_FALLBACK = {
+    '--st-fill': 'color-mix(in srgb, #f6f0f0 7%, transparent)',
+    '--st-fill2': 'color-mix(in srgb, #f6f0f0 12%, transparent)',
+    '--st-t1': '#f6f0f0',
+    '--st-t2': 'color-mix(in srgb, #f6f0f0 62%, transparent)',
+};
+
+/** 空闲态：一枚星芒图标（和播放条那排小按钮同尺寸）。 */const CHIP_ICON = `<svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4.2l1.35 3.85L16.2 9.4l-3.85 1.35L11 14.6l-1.35-3.85L5.8 9.4l3.85-1.35L11 4.2z"/><path d="M17.6 13.6l.85 2.35 2.35.85-2.35.85-.85 2.35-.85-2.35-2.35-.85 2.35-.85.85-2.35z"/></svg>`;
 /** 播放条里那枚跟旁边图标按钮同尺寸，图标也放大到 18。 */
 const CHIP_ICON_BAR = CHIP_ICON.replace('width="15" height="15"', 'width="18" height="18"');
 /** 生成中：一圈转动的弧。 */
@@ -532,14 +539,14 @@ const installOmakaseChip = (folium) => {
             const value = panelStyle.getPropertyValue(name).trim();
             if (value) chip.style.setProperty(name, value);
         });
-        // 变量抄不到（面板换了套实现）或抄来仍有色差时，直接照「标准」算出来的底色和字色描一遍。
-        if (found.standard) {
-            const standardStyle = window.getComputedStyle(found.standard);
-            chip.style.background = standardStyle.backgroundColor;
-            chip.style.color = standardStyle.color;
-        } else if (!panelStyle.getPropertyValue('--st-fill').trim()) {
-            chip.style.background = '';
-        }
+        // 面板换了套实现、变量抄不到时，用面板同一套观感的兜底值补上（同样是变量，不写死行内底色）。
+        Object.entries(PANEL_VAR_FALLBACK).forEach(([name, value]) => {
+            if (!chip.style.getPropertyValue(name).trim()) chip.style.setProperty(name, value);
+        });
+        // 行内 background/color 一律不写：行内会盖掉 CHIP_CLASS 里的 :hover（移上去不亮）；
+        // 而且刷新时若指针正停在「标准」上，会把它的悬停亮色抄成常态，挪开也不落回去（两颗一起亮）。
+        chip.style.background = '';
+        chip.style.color = '';
     };
 
     const refreshTargets = () => {
