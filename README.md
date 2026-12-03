@@ -4,10 +4,12 @@
 
 | 目录 | 模组 id | 版本 | 说明 |
 | --- | --- | --- | --- |
-| `visualizer-kinetic/` | `visualizer-kinetic` | 1.0.13 | 「文字PV」：JIZURA 引擎的整页编辑台 |
+| `visualizer-kinetic/` | `visualizer-kinetic` | 1.0.14 | 「文字PV」：JIZURA 引擎的整页编辑台 |
 | `visualizer-prompt/` | `visualizer-prompt` | 1.0.5 | 「提示词」：逐词打字加残影的歌词样式 |
 
 ## 更新记录
+
+- 1.0.14（文字PV）：走带条那枚小按钮改成和「播放MV」的同一套接入——注册进宿主的 `folium.registries.progressButtons`（`progress.trailing` 槽、`order 390`、`hideWhenCollapsed`），由宿主随进度条一起挂载/卸载，不再用 rAF 轮询 DOM 贴节点。实测条展开那一帧（42 ms）槽、MV、我们这枚同时出现；旧做法最慢要等一次 400 ms 轮询。宿主给的容器脱流定位到槽右缘，槽宽仍 26，MV 与右侧时间坐标不受影响；配色走 `getColors().text`、hover 仍是 `rgba(127,127,127,.16)`。面板那枚改为每 40 ms 探测面板行（原 500 ms）。只改「文字PV」，提示词模组未动。
 
 - 1.0.13（文字PV）：三件事补齐。① 面板那一行的小按钮真正独立：名称按钮右侧留 40px 空位，小方块不再和「标准」挤在同一个悬停框里（React 每帧会重置行内样式，所以按帧补写，挪走时还回去）；面板收起/切走样式时沿祖先查 `display/visibility/opacity` 并判视口交集，不再出现「点没了还停在那里」的残留。② 底部走带条「播放MV」右边也多一枚「一键生成」，只在文字PV 时出现，条收起时随条消失、再唤出自动回位。③ 走带条这枚的外观照抄「播放MV」：透明底、7px 圆角、`transition: background .15s, opacity .15s`、hover 才浮 `rgba(127,127,127,.16)`，字色读 MV 真按钮（宿主 shadow root 里那枚，用 `--text-secondary`）算出来的值，两枚不再有色差；位置改成脱流的绝对定位塞在 MV 与「单曲循环」之间的空隙，槽位仍 26 宽，MV、右侧时间、循环按钮全部停在原位（实测同一状态下显示/隐藏这枚按钮，槽、MV、循环坐标一致）。面板里那枚的底色/字色改成直接照「标准」算出来的值描，先前两者的深浅差也没有了。只改「文字PV」，提示词模组未动。Folia 0.8.2 实机验证：真指针点条上这枚 `ok:true`、约 3.5s 出结果；面板收起、Esc、切到别的样式三种收法均无残留。
 

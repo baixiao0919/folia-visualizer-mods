@@ -483,27 +483,7 @@ const installOmakaseChip = (folium) => {
     document.body.appendChild(chip);
     activeChips.add(chip);
 
-    /* ---- 底部播放条右侧图标排里，再挂一枚同尺寸的一键生成 ---- */
-    const barChip = document.createElement('button');
-    barChip.type = 'button';
-    barChip.setAttribute(OMAKASE_CHIP_ATTR, '1');
-    barChip.className = 'inline-flex items-center justify-center shrink-0 transition-colors';
-    barChip.dataset.kineticSize = '22';
-    barChip.dataset.kineticBar = '1';
-    // 照抄「播放MV」那枚的骨相：透明底、无描边、字色跟着播放条、hover 才浮一层浅灰（127,127,127,.16）。
-    // 尺寸取 22 是因为 MV 与右侧图标排之间只有 24px 的空隙，塞 26 会压到循环按钮的触区。
-    barChip.style.cssText = 'display:none;position:absolute;left:calc(100% + 1px);top:50%;transform:translateY(-50%);'
-        + 'width:22px;height:22px;padding:0;border:0;border-radius:7px;background:transparent;color:#f2efe9;'
-        + 'flex:none;cursor:pointer;transition:background .15s,opacity .15s;';
-    barChip.addEventListener('mouseenter', () => { barChip.style.background = 'rgba(127,127,127,.16)'; });
-    barChip.addEventListener('mouseleave', () => { barChip.style.background = 'transparent'; });
-    setIdleChip(barChip);
-    barChip.addEventListener('click', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        runOmakaseInBackground(folium);
-    });
-    activeChips.add(barChip);
+    /* ---- 底部播放条右侧：跟「播放MV」一样，走宿主的 progressButtons 注册表 ---- */
 
     /** 面板那一行：整行、名称按钮、右边的「标准」chip（没有也能算位置）。 */
     const findRow = () => {
@@ -614,94 +594,97 @@ const installOmakaseChip = (folium) => {
     /** 每帧跟着面板走：之前 100ms 轮询在面板滑动时会让按钮 visibly 拖在后面。 */
     let rafId = 0;
 
-    /* ---- 播放条那枚：直接长在「播放MV」右边，跟它同尺寸 ---- */
-    let barSlot = null;
-    let barQueryAt = 0;
-    let barColorAt = 0;
+    /* ---- 播放条那枚：注册进宿主，跟着条一起长出来 ---- */
+    let barEntry = null;
+    const barHosts = new Set();
     let barVisible = false;
 
     /**
-     * 走带条右侧的插件槽（`progress.trailing`，里面装着「播放MV」）。
-     * 我们的按钮插进这个槽里当兄弟节点：位置、行高、间距全交给播放条自己的 flex 排，
-     * 不再用 fixed 浮层硬贴——那样条一收起按钮就悬在半空，像贴图。
+     * 「播放MV」不是自己往页面里塞节点：它把按钮注册到 `folium.registries.progressButtons`，
+     * 宿主按 order 在 `progress.trailing` 槽里排好，条展开就挂、收起就摘（hideWhenCollapsed），
+     * 配色也由宿主把 `getColors().text` 递进来——所以它天生就在条上，没有「后贴上去」那一下。
+     *
+     * 我们照同一套走：注册一个 order 390 的按钮（MV 是 380，排在它右边）。
+     * 唯一跟宿主默认排布不同的地方：宿主把兄弟节点摆进 flex 流，那会让槽从 26 涨到 56、
+     * MV 和时间一起左移。所以我们把宿主给我们的那层容器脱流，绝对定位到槽右缘——
+     * 槽的宽度不变，MV 与右侧时间一颗像素都不动。
      */
-    const findBarSlot = () => {
-        const wraps = [...document.querySelectorAll('div[title="点一下打开命令面板"]')]
-            .map((node) => ({ node, rect: node.getBoundingClientRect() }))
-            .filter(({ rect }) => rect.width > 200 && rect.height > 40 && rect.bottom < window.innerHeight + 4 && rect.top > window.innerHeight * 0.5);
-        const wrap = wraps[0];
-        if (!wrap) return null;
-        const slot = wrap.node.querySelector('[data-folium-slot="progress.trailing"]');
-        if (!slot) return null;
-        const mv = slot.querySelector('[data-folium-kind="progress-button"]');
-        return { slot, mv, bar: wrap.node };
-    };
-
-    /**
-     * 贴在「播放MV」右边那道空隙里，但**不占位**：绝对定位、脱离 flex 流。
-     * 之前把按钮当兄弟节点插进槽里，槽从 26 涨到 56，MV 跟着左移 30px、右侧时间也一起挪了；
-     * 改成脱流以后槽仍是 26，MV、时间、循环按钮全都在原位，插件那套排布一点没动。
-     */
-    /**
-     * 「播放MV」那枚真正的按钮住在宿主给的 shadow root 里，字号颜色用的是 --text-secondary（比正文淡一档）。
-     * 直接读它算出来的颜色，我们的星芒才和它同一个色温；读不到（宿主换实现）再退回槽位本身的字色。
-     */
-    const mvColor = (found) => {
+    const registerBarChip = () => {
+        const registry = folium.registries && folium.registries.progressButtons;
+        if (!registry || typeof registry.register !== 'function') {
+            console.warn('[kinetic] 宿主没有 progressButtons 注册表，播放条按钮不挂');
+            return null;
+        }
         try {
-            const btn = found.mv && found.mv.shadowRoot && found.mv.shadowRoot.querySelector('button');
-            if (btn) return window.getComputedStyle(btn).color;
-            if (found.mv) return window.getComputedStyle(found.mv).color;
-        } catch { /* 忽略 */ }
-        return '';
-    };
+            return registry.register({
+                id: 'omakase',
+                slot: 'progress.trailing',
+                order: 390,
+                hideWhenCollapsed: true,
+                mount(container, ctx) {
+                    const hostEl = (container.getRootNode && container.getRootNode().host) || container;
+                    const parentSlot = hostEl.parentElement;
+                    if (parentSlot && window.getComputedStyle(parentSlot).position === 'static') {
+                        parentSlot.style.position = 'relative';
+                    }
+                    hostEl.style.cssText = 'position:absolute;left:calc(100% + 1px);top:50%;transform:translateY(-50%);'
+                        + 'display:block;width:22px;height:22px;margin:0;pointer-events:auto;';
 
-    const attachBarChip = (found) => {
-        if (!found) return false;
-        const slot = found.slot;
-        if (slot.style.position !== 'relative') slot.style.position = 'relative';
-        if (barChip.parentElement !== slot) {
-            slot.appendChild(barChip);
-            // 只在刚挂上时读一次 MV 的字色（每帧都读会白白吃一次强制样式计算）。
-            const color = mvColor(found);
-            if (color) barChip.style.color = color;
+                    const color = (ctx && typeof ctx.getColors === 'function') ? ctx.getColors().text : '';
+                    const button = document.createElement('button');
+                    button.type = 'button';
+                    button.setAttribute(OMAKASE_CHIP_ATTR, '1');
+                    button.dataset.kineticSize = '22';
+                    button.dataset.kineticBar = '1';
+                    button.title = '一键生成文字PV';
+                    // 骨相照「播放MV」：透明底、7px 圆角、字色用宿主的 --text-secondary，hover 才浮一层浅灰。
+                    button.style.cssText = 'display:flex;align-items:center;justify-content:center;'
+                        + 'width:22px;height:22px;padding:0;border:0;border-radius:7px;background:transparent;'
+                        + `color:${color || 'currentColor'};font:inherit;cursor:pointer;transition:background .15s,opacity .15s;`;
+                    button.addEventListener('mouseenter', () => { button.style.background = 'rgba(127,127,127,.16)'; });
+                    button.addEventListener('mouseleave', () => { button.style.background = 'transparent'; });
+                    button.addEventListener('click', (event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        runOmakaseInBackground(folium);
+                    });
+                    container.appendChild(button);
+                    setIdleChip(button);
+                    activeChips.add(button);
+                    barHosts.add(hostEl);
+                    barVisible = true;
+                    schedulePrewarm();
+
+                    // 换歌/换主题时宿主会通知，颜色跟着重刷（跟 MV 同一个来源）。
+                    let offColor = null;
+                    if (ctx && typeof ctx.onChange === 'function') {
+                        offColor = ctx.onChange(() => {
+                            const next = (ctx.getColors && ctx.getColors().text) || '';
+                            if (next) button.style.color = next;
+                        });
+                    }
+                    return () => {
+                        if (typeof offColor === 'function') offColor();
+                        activeChips.delete(button);
+                        barHosts.delete(hostEl);
+                        button.remove();
+                    };
+                },
+            });
+        } catch (error) {
+            console.warn('[kinetic] 注册播放条按钮失败', error);
+            return null;
         }
-        return true;
     };
 
-    const hideBarChip = () => {
-        if (!barVisible) return;
-        barVisible = false;
-        barChip.style.display = 'none';
-    };
-
+    /** 只有「文字PV」样式下这枚按钮才有意义；切走时把宿主那层藏起来，不摘注册（摘了下次还得重注册）。 */
     const syncBarChip = () => {
-        if (!isKinetic()) {
-            hideBarChip();
-            return;
-        }
-        const now = performance.now();
-        if (now - barQueryAt > 400 || (barSlot && !barSlot.slot.isConnected)) {
-            barQueryAt = now;
-            barSlot = findBarSlot();
-        }
-        if (!barSlot) {
-            hideBarChip();
-            return;
-        }
-        if (!attachBarChip(barSlot)) {
-            hideBarChip();
-            return;
-        }
-        if (barSlot.mv && now - barColorAt > 1000) {
-            barColorAt = now;
-            const color = mvColor(barSlot);
-            if (color) barChip.style.color = color;
-        }
-        if (!barVisible) {
-            barVisible = true;
-            barChip.style.display = 'inline-flex';
-            schedulePrewarm();
-        }
+        const kinetic = isKinetic();
+        barHosts.forEach((host) => {
+            const want = kinetic ? '' : 'none';
+            if (host.style.display !== want) host.style.display = want;
+        });
+        if (barHosts.size === 0) barVisible = false;
     };
 
     /**
@@ -729,8 +712,8 @@ const installOmakaseChip = (folium) => {
         const now = performance.now();
         try { syncBarChip(); } catch (error) { console.warn('[kinetic] 播放条按钮同步失败', error); }
         if (!visible) {
-            // 面板还没开：低频瞄一眼这一行在不在，不占多少资源。
-            if (now - lastQueryAt < 500) return;
+            // 面板还没开：以前 500ms 才瞄一眼，面板滑出来时按钮要晚半拍才浮出来；现在每 40ms 瞄一次。
+            if (now - lastQueryAt < 40) return;
             lastQueryAt = now;
             try { place(); } catch (error) { console.warn('[kinetic] 一键生成按钮定位失败', error); }
             return;
@@ -767,6 +750,9 @@ const installOmakaseChip = (folium) => {
 
     rafId = window.requestAnimationFrame(frameStep);
 
+    // 先注册进宿主：条一展开，宿主自己就把按钮渲染出来，跟「播放MV」同一时刻。
+    barEntry = registerBarChip();
+
     const place = () => {
         if (!isKinetic()) {
             hide();
@@ -795,9 +781,11 @@ const installOmakaseChip = (folium) => {
         if (hideTimer !== null) window.clearTimeout(hideTimer);
         window.removeEventListener('resize', schedule);
         activeChips.delete(chip);
-        activeChips.delete(barChip);
         chip.remove();
-        barChip.remove();
+        if (barEntry && typeof barEntry.unregister === 'function') {
+            try { barEntry.unregister(); } catch { /* 宿主收尾时自己也会清 */ }
+        }
+        barHosts.clear();
         destroyWarmEditor();
     };
 };
