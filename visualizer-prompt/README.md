@@ -8,6 +8,12 @@
 
 渲染沿用 Folia 主程序那套 Pixi 运行时，单独装进一个页面（`stage/stage.js`），由宿主推歌词、主题与时间。
 
+## 更新记录
+
+- 1.0.5：修「歌词字体选上传的自定义字体后画面不生效」。舞台是独立 iframe 文档，宿主的 `@font-face`（含上传字体）它看不到，只传族名必然回落到默认字。现在按 `lyrics_uploaded_font` 从 Folia 缓存库取字体字节（先试 `KineticPlayerDB/api_cache`，读不到再扫全部库与表），转成 data URL 在舞台里补一张 `@font-face`，`document.fonts.load` 完成后再推整份；主题字体变化时重新读一次库（原来只在挂载时读，先选字体后上传读不到）。Folia 0.8.x 实机验证：上传字体按原字形渲染。
+
+- 1.0.4：把 Folia 主体用的衬线字体 `Folia Noto Serif SC` 挂进舞台（手机没有思源宋体/宋体，选「衬线」会回落成无衬线）；主题字体变更改成实时重推，不再等切歌或歌词重载。
+
 ## 已知限制
 
 - `stage/stage.js` 是预构建产物（rolldown，含 Pixi v8），不是从这个仓库里的源码现场构建出来的。

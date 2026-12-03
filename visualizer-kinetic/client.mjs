@@ -27,6 +27,171 @@ const withBase = (html) => {
     return tag + html;
 };
 
+/**
+ * 衬线字体的落点。
+ *
+ * 主题里选「衬线」时字体栈第一个是「獅尾四季春加糖SC」，手机上根本没有这个族名，
+ * 后面的思源宋体/宋体同样没有，最后只能落到无衬线 —— 这就是「手机上改字体没变化」。
+ * Folia 自己主体用的是 'Folia Noto Serif SC'（CDN 上的 woff2）；渲染页里也挂同一份，
+ * 手机上就能真的显示宋体。规则在 renderPage.mjs 的 <style> 里。
+ */
+const FOLIA_SERIF_FAMILY = 'Folia Noto Serif SC';
+
+const GENERIC_FONTS = new Set([
+    'serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui',
+    'ui-serif', 'ui-sans-serif', 'ui-monospace', 'ui-rounded', 'emoji', 'math', 'fangsong',
+    'inherit', 'initial', 'unset', 'revert',
+]);
+
+const SERIF_NAMES = new Set([
+    'noto serif cjk sc', 'source han serif sc', 'songti sc', 'stsong', 'simsun',
+    'noto serif jp', 'source han serif jp', 'yu mincho', 'ms pmincho',
+    '獅尾四季春加糖sc', 'iowan old style', 'georgia', 'times new roman',
+]);
+
+const pickConcrete = (stack) => String(stack || '')
+    .split(',')
+    .map((token) => token.replace(/["']/g, '').trim())
+    .filter(Boolean)
+    .find((name) => !GENERIC_FONTS.has(name.toLowerCase())) || '';
+
+/** 主题里的族名和库里那份上传字体是不是同一个（族名 / 标签 / 文件名三种写法都认）。 */
+const matchesUploaded = (raw, uploaded) => {
+    if (!raw || !uploaded) return false;
+    const wanted = raw.trim().toLowerCase();
+    const label = String(uploaded.label || '').trim().toLowerCase();
+    const fileName = String(uploaded.name || '').trim().toLowerCase().replace(/\.[^.]+$/, '');
+    return wanted === String(uploaded.family || '').toLowerCase()
+        || (Boolean(label) && wanted === label)
+        || (Boolean(fileName) && wanted === fileName);
+};
+
+/**
+ * 主题最终该用哪个字体族名。
+ *
+ * - 上传字体：主题可能给 FoliaUploadedLyricsFont_xxx，也可能给用户看的字体名；认出来（或
+ *   这个族名在宿主里根本不可用）就用库里那份的族名，字节另走 fontPayload；
+ * - 衬线：换成渲染页里挂好的 Folia 衬线字体；
+ * - 其余：第一个具体族名（安卓的黑体有 Noto Sans CJK 兜底）。
+ */
+const resolveFontFamily = (folium, theme, uploaded) => {
+    if (!theme) return '';
+    const raw = String(theme.fontFamily || '').trim();
+    if (raw) {
+        if (uploaded && (
+            raw.toLowerCase().startsWith('foliauploadedlyricsfont')
+            || matchesUploaded(raw, uploaded)
+        )) {
+            return uploaded.family;
+        }
+        if (theme.fontStyle === 'serif' || SERIF_NAMES.has(raw.toLowerCase())) return FOLIA_SERIF_FAMILY;
+        return raw;
+    }
+    if (theme.fontStyle === 'serif') return FOLIA_SERIF_FAMILY;
+    let concrete = '';
+    try {
+        concrete = pickConcrete(folium.theme.resolveFontStack(theme));
+    } catch {
+        concrete = '';
+    }
+    if (concrete && SERIF_NAMES.has(concrete.toLowerCase())) return FOLIA_SERIF_FAMILY;
+    return concrete;
+};
+
+const FONT_CACHE_KEY = 'lyrics_uploaded_font';
+const FONT_DB_HINT = 'KineticPlayerDB';
+const FONT_STORE_HINTS = ['api_cache', 'user_cache', 'metadata_cache', 'media_cache', 'session'];
+
+const fontRecordToPayload = (record) => {
+    if (!record || !record.family || !(record.blob instanceof Blob)) return Promise.resolve(null);
+    return record.blob.arrayBuffer()
+        .then((buffer) => ({
+            family: String(record.family),
+            label: String(record.label || ''),
+            name: String(record.name || ''),
+            weight: 400,
+            buffer,
+        }))
+        .catch(() => null);
+};
+
+/** 在一个库里按缓存键找上传字体；store 名字按常见顺序试，不认识的也试一遍。 */
+const readFontFromDb = (name) => new Promise((resolve) => {
+    let request;
+    try {
+        request = indexedDB.open(name);
+    } catch {
+        resolve(null);
+        return;
+    }
+    request.onerror = () => resolve(null);
+    request.onupgradeneeded = () => {
+        try { request.transaction?.abort(); } catch { /* 忽略 */ }
+        resolve(null);
+    };
+    request.onsuccess = () => {
+        const db = request.result;
+        let settled = false;
+        const done = (value) => {
+            if (settled) return;
+            settled = true;
+            try { db.close(); } catch { /* 忽略 */ }
+            resolve(value);
+        };
+        const rank = (store) => {
+            const index = FONT_STORE_HINTS.indexOf(store);
+            return index < 0 ? FONT_STORE_HINTS.length + 1 : index;
+        };
+        const stores = [...db.objectStoreNames].sort((a, b) => rank(a) - rank(b));
+        const step = (index) => {
+            if (index >= stores.length) { done(null); return; }
+            try {
+                const tx = db.transaction(stores[index], 'readonly');
+                const get = tx.objectStore(stores[index]).get(FONT_CACHE_KEY);
+                get.onerror = () => step(index + 1);
+                get.onsuccess = () => {
+                    const entry = get.result;
+                    const record = entry && (entry.data || entry);
+                    if (!record || !record.blob) { step(index + 1); return; }
+                    fontRecordToPayload(record).then((payload) => {
+                        if (payload) done(payload);
+                        else step(index + 1);
+                    }).catch(() => step(index + 1));
+                };
+            } catch {
+                step(index + 1);
+            }
+        };
+        step(0);
+    };
+});
+
+/**
+ * 从 Folia 的缓存库读用户上传的字体字节。
+ *
+ * 渲染页是独立文档，宿主注册的 @font-face 它看不到；只有把字节送过去、由它 new FontFace
+ * 注册，手机上的上传字体才可能生效（renderPage 的 project.fontPayload 就是为此留的）。
+ */
+const readUploadedFont = async () => {
+    const names = [FONT_DB_HINT];
+    try {
+        const listed = await indexedDB.databases?.();
+        for (const info of listed || []) {
+            if (info?.name && !names.includes(info.name)) names.push(info.name);
+        }
+    } catch {
+        /* 浏览器不给枚举也没关系：只试已知库名 */
+    }
+    for (const name of names) {
+        const found = await readFontFromDb(name);
+        if (found) {
+            console.log('[kinetic] 读到上传字体', { db: name, family: found.family, label: found.label });
+            return found;
+        }
+    }
+    return null;
+};
+
 
 /** 歌词行转 LRC 文本（原版 parseLyrics 认这个格式）。 */
 const toLrc = (lines) => lines.map((line) => {
@@ -71,17 +236,6 @@ const lyricText = (text) => String(text || '')
     .join('\u0001');
 
 const sameLyrics = (a, b) => Boolean(a) && Boolean(b) && lyricText(a) === lyricText(b);
-
-/** 主题字体：取字体栈里第一个「真字体名」，通用关键字注册不进引擎。 */
-const resolveFontFamily = (folium, theme) => {
-    if (!theme) return '';
-    try {
-        const stack = folium.theme.resolveFontStack(theme);
-        return String(stack).split(',')[0].replace(/["']/g, '').trim();
-    } catch {
-        return '';
-    }
-};
 
 /**
  * 当前这一份舞台的桥（样式设置面板里要它来暂停外层渲染、拿主题与歌词）。
@@ -150,7 +304,9 @@ const mountKinetic = (folium, container, ctx) => {
     const songKey = songKeys[0] || null;
     const lrc = toLrc(ctx.lines);
     const theme = ctx.getTheme();
-    const fontFamily = resolveFontFamily(folium, theme);
+    /** 用户上传的字体（IndexedDB 里读到的那份），渲染页要用它的字节注册字形。 */
+    let uploadedFont = null;
+    const fontFamily = resolveFontFamily(folium, theme, uploadedFont);
     const saved = readKineticProjectMany(songKeys);
 
     /* ---- 工程：存过的优先（用户在编辑台调过），否则用主题四色与字体 ---- */
@@ -185,6 +341,11 @@ const mountKinetic = (folium, container, ctx) => {
     let ready = false;
     let sentSignature = '';
     let sentPlanKey = '';
+    /**
+     * 这首歌的字体是不是「操作台里自己定的」。
+     * 是的话主题字体不抢（用户明确调过）；不是的话跟随主题，改字体重推一次。
+     */
+    let customFonts = Boolean(saved?.fonts);
 
     const post = (message) => {
         frame.contentWindow?.postMessage({ target: 'jizura-render', ...message }, '*');
@@ -218,6 +379,48 @@ const mountKinetic = (folium, container, ctx) => {
             frameCap: 'off',
         });
     };
+
+    /**
+     * 上传字体：把字节送进渲染页。
+     *
+     * 渲染页收到 project.fontPayload 后 new FontFace 注册，并把引擎所有字位钉到这个字体；
+     * 只传族名的话它只能去 Google Fonts 找，手机上必然失败。
+     */
+    const applyUploadedFont = (font) => {
+        if (!font) return false;
+        const raw = String(ctx.getTheme()?.fontFamily || '').trim();
+        // 主题选的就是这个上传字体（三种写法都认），或者这个族名在宿主里根本不存在。
+        const picked = Boolean(raw) && (
+            raw.toLowerCase().startsWith('foliauploadedlyricsfont')
+            || matchesUploaded(raw, font)
+            || !familyAvailableHere(raw)
+        );
+        if (!customFonts && picked) {
+            project.fonts = { ...(project.fonts || {}), display: font.family };
+        }
+        const display = String(project.fonts?.display || '');
+        if (display && (display === font.family || matchesUploaded(display, font))) {
+            project.fontPayload = { family: display, data: font.buffer, weight: font.weight };
+            return true;
+        }
+        project.fontPayload = undefined;
+        return false;
+    };
+
+    /** 重新读库再套用（字体刚上传时，之前读到的还是空的）。 */
+    const refreshUploadedFont = () => readUploadedFont().then((font) => {
+        if (!font) {
+            if (project.fontPayload) {
+                project.fontPayload = undefined;
+                sendProject(true);
+            }
+            return;
+        }
+        uploadedFont = font;
+        if (applyUploadedFont(font)) sendProject(true);
+    }).catch((error) => {
+        console.warn('[kinetic] 读取上传字体失败', error);
+    });
 
     const postSeek = (time) => {
         if (!frame.contentWindow) return;
@@ -311,6 +514,8 @@ const mountKinetic = (folium, container, ctx) => {
             }
             if (data.type !== 'project' || !data.project) return;
             project = { ...project, ...data.project, lyrics: lrc, sourceLyrics: lrc };
+            // 操作台存下来的工程带着自己的字体：从此这首歌的字体归它管，不再跟随主题。
+            if (data.project.fonts) customFonts = true;
             sendProject(true);
         };
     }
@@ -348,11 +553,36 @@ const mountKinetic = (folium, container, ctx) => {
     };
     ctx.onResize(resize);
 
+    /* ---- 主题字体变了：没存过自定义字体的歌立刻跟随，不用等切歌 ---- */
+    const fontSignature = (value) => (value ? [
+        value.fontStyle, value.fontFamily, value.fontWeight,
+        (value.fontFamilyStack || []).join('|'),
+    ].join('~') : '');
+    let lastFontSignature = fontSignature(theme);
+
     const onChange = () => {
         applyDisplay();
+        const liveTheme = ctx.getTheme();
+        const nextSignature = fontSignature(liveTheme);
+        if (nextSignature !== lastFontSignature) {
+            lastFontSignature = nextSignature;
+            if (!customFonts) {
+                const liveFamily = resolveFontFamily(folium, liveTheme, uploadedFont);
+                project.fonts = liveFamily ? { display: liveFamily } : undefined;
+                project.fontPayload = undefined;
+                sendProject(true);
+                refreshUploadedFont();
+                return;
+            }
+            // 编辑台里自定义过字体：也可能刚换成上传字体，同样要补字节。
+            refreshUploadedFont();
+        }
         sendProject();
     };
     ctx.onChange(onChange);
+
+    // 挂载时若是上传字体，把字节也送进去（首帧先按默认字画，注册完渲染页会自己重建）。
+    if (!customFonts) refreshUploadedFont();
 
     /* ---- 静态预览：只画一帧 ---- */
     if (ctx.staticMode && ctx.staticLineIndex !== null && ctx.staticLineIndex >= 0) {
