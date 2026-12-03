@@ -16,10 +16,8 @@
 
 源码同时提交到 [folium-compound](https://github.com/chthollyphile/folium-compound) 审查收录。
 
-| 模组 | 一句话 |
-| --- | --- |
-| [**文字PV**](visualizer-kinetic) | 逐字排版的整页 PV 编辑台，十二套风格；播放页面板与走带条各有一枚「一键生成」（面板上那枚按平台分形：桌面是 28px 图标，手机是跟「拆词」同形的胶囊） |
-| [**提示词**](visualizer-prompt) | 一句一个小窗，逐词打字划下划线，唱到的词带残影飞出去，镜头跟着推近 |
+- **文字PV** · [`visualizer-kinetic`](visualizer-kinetic) —— 逐字排版的整页 PV 编辑台，十二套风格；播放页面板与走带条各有一枚「一键生成」（面板上那枚按平台分形：桌面是 28px 图标，手机是跟「拆词」同形的胶囊）。
+- **提示词** · [`visualizer-prompt`](visualizer-prompt) —— 一句一个小窗，逐词打字划下划线，唱到的词带残影飞出去，镜头跟着推近。
 
 两个模组都不需要账号、不联网。文字PV 的编辑台整页内置在模组里，提示词的 Pixi 运行时打在 `stage/stage.js` 里；歌词、主题四色与字体由 Folia 推入。
 
