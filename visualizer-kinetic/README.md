@@ -20,6 +20,8 @@
 
 ## 更新记录
 
+- 1.0.9：一键生成页 7 个勾选项（新增特效 / 和风特效 / 文字排版 / 动态文字 / 恐怖特效 / 统一感 / 文字排列）改为记住上次选择，存 `localStorage` 的 `jizura.prefs.toggles`，重开编辑台按上次恢复；面板下方加说明。Folia 0.8.2 实机验证。
+
 - 1.0.8：修「歌词字体选上传的自定义字体后画面不生效」。渲染页是独立 iframe 文档，之前只把族名传过去，宿主的 `@font-face`（含上传字体）它看不到，必然回落到默认字。现在按 `lyrics_uploaded_font` 从 Folia 缓存库取字节（先试 `KineticPlayerDB/api_cache`，读不到再扫全部库与表），走 `project.fontPayload` 送进渲染页 `new FontFace` 注册，并把引擎全部字位钉到该字体；族名同时兼容 `FoliaUploadedLyricsFont_` 前缀、用户看到的字体标签、原文件名三种写法；主题字体变更时重读一次库再重推。Folia 0.8.x 实机验证：上传的马善政毛笔字体按原字形渲染。
 
 - 1.0.7：把 Folia 主体用的衬线字体 `Folia Noto Serif SC` 挂进渲染页。手机系统里没有思源宋体/宋体，选「衬线」原本会静默回落到无衬线。
