@@ -580,6 +580,7 @@ const installOmakaseChip = (folium) => {
         }
         if (!visible) return;
         visible = false;
+        settled = false;
         chip.style.display = 'none';
         releaseGap();
         // 收起面板一秒内常常又会打开：等 4 秒再拆预热引擎，避免来回开关反复装页面。
@@ -687,18 +688,31 @@ const installOmakaseChip = (folium) => {
         if (barHosts.size === 0) barVisible = false;
     };
 
+    const minOpacity = (node) => {
+        let el = node;
+        let op = 1;
+        while (el && el !== document.body) {
+            const value = Number(window.getComputedStyle(el).opacity);
+            if (value < op) op = value;
+            el = el.parentElement;
+        }
+        return op;
+    };
+
     /**
      * 面板收起后 React 未必立刻卸载这一行：有时只是把整块透明度拉到 0 或平移到屏幕外。
-     * 光看 offsetParent 会以为还在，按钮就会孤零零浮在舞台上（看着像贴图）。所以沿祖先查一遍
-     * 显隐/透明度，再看它是不是还落在视口里。
+     * 但面板也是「淡入」打开的——淡入途中透明度一路低于阈值，用同一个门槛会把刚摆好的按钮收回去，
+     * 于是就出现了「先闪一下、等面板停稳再出现」的观感。所以分两档：还没停稳时只看「几乎全透明」，
+     * 停稳过（透明度到过 0.9）之后才按 0.55 判淡出。
      */
-    const stillOnScreen = (node) => {
+    let settled = false;
+    const stillOnScreen = (node, floor) => {
         if (!node || !node.isConnected) return false;
         let el = node;
         while (el && el !== document.body) {
             const style = window.getComputedStyle(el);
             if (style.display === 'none' || style.visibility === 'hidden') return false;
-            if (Number(style.opacity) < 0.55) return false;
+            if (Number(style.opacity) < floor) return false;
             el = el.parentElement;
         }
         const rect = node.getBoundingClientRect();
@@ -707,26 +721,8 @@ const installOmakaseChip = (folium) => {
         return true;
     };
 
-    const frameStep = () => {
-        rafId = window.requestAnimationFrame(frameStep);
-        const now = performance.now();
-        try { syncBarChip(); } catch (error) { console.warn('[kinetic] 播放条按钮同步失败', error); }
-        if (!visible) {
-            // 面板还没开：以前 500ms 才瞄一眼，面板滑出来时按钮要晚半拍才浮出来；现在每 40ms 瞄一次。
-            if (now - lastQueryAt < 40) return;
-            lastQueryAt = now;
-            try { place(); } catch (error) { console.warn('[kinetic] 一键生成按钮定位失败', error); }
-            return;
-        }
-        if (!targets || now - lastQueryAt > 300) {
-            lastQueryAt = now;
-            refreshTargets();
-        }
-        const found = targets;
-        if (!found || !stillOnScreen(found.row) || !stillOnScreen(found.nameButton)) {
-            hide();
-            return;
-        }
+    /** 把 chip 摆到「名称按钮」和「标准」之间；算完当场置可见，不等下一帧。 */
+    const layout = (found) => {
         const rowRect = found.row.getBoundingClientRect();
         const nameRect = found.nameButton.getBoundingClientRect();
         reserveGap(found.nameButton);
@@ -741,11 +737,38 @@ const installOmakaseChip = (folium) => {
             : rightBound - width - 4;
         const top = rowRect.top + (rowRect.height - 28) / 2;
         const key = `${Math.round(left)}|${Math.round(top)}|${width}`;
-        if (key === lastKey) return;
-        lastKey = key;
-        chip.style.left = `${Math.round(left)}px`;
-        chip.style.top = `${Math.round(top)}px`;
-        chip.style.visibility = 'visible';
+        if (key !== lastKey) {
+            lastKey = key;
+            chip.style.left = `${Math.round(left)}px`;
+            chip.style.top = `${Math.round(top)}px`;
+        }
+        if (chip.style.visibility !== 'visible') chip.style.visibility = 'visible';
+    };
+
+    const frameStep = () => {
+        rafId = window.requestAnimationFrame(frameStep);
+        const now = performance.now();
+        try { syncBarChip(); } catch (error) { console.warn('[kinetic] 播放条按钮同步失败', error); }
+        if (!visible) {
+            // 面板没开时兜底低频瞄一眼（真正的即时性由下面的 MutationObserver 负责）。
+            if (now - lastQueryAt < 80) return;
+            lastQueryAt = now;
+            try { place(); } catch (error) { console.warn('[kinetic] 一键生成按钮定位失败', error); }
+            return;
+        }
+        if (!targets || now - lastQueryAt > 300) {
+            lastQueryAt = now;
+            refreshTargets();
+        }
+        const found = targets;
+        const floor = settled ? 0.55 : 0;
+        if (!found || !stillOnScreen(found.row, floor) || !stillOnScreen(found.nameButton, floor)) {
+            settled = false;
+            hide();
+            return;
+        }
+        if (!settled && minOpacity(found.row) >= 0.9) settled = true;
+        layout(found);
     };
 
     rafId = window.requestAnimationFrame(frameStep);
@@ -764,10 +787,25 @@ const installOmakaseChip = (folium) => {
             return;
         }
         show();
+        // 面板行一出现就当场摆好、当场可见，不再等下一帧（跟行的第一帧对齐）。
+        layout(found);
     };
 
     const schedule = () => { try { place(); } catch (error) { console.warn('[kinetic] 一键生成按钮定位失败', error); } };
     schedule();
+    // 面板是点开才挂进 DOM 的：盯着 body 的新增节点，行一插进来就在同一拍把按钮摆上去，
+    // 不再靠定时器去「之后」发现它。
+    let mutQueued = false;
+    const observer = new MutationObserver(() => {
+        if (visible || mutQueued) return;
+        mutQueued = true;
+        window.requestAnimationFrame(() => {
+            mutQueued = false;
+            if (visible) return;
+            schedule();
+        });
+    });
+    try { observer.observe(document.body, { childList: true, subtree: true }); } catch (error) { console.warn('[kinetic] 监听面板挂载失败', error); }
     try {
         folium.events.on('visualizer.modeChanged', schedule);
     } catch (error) {
@@ -777,6 +815,7 @@ const installOmakaseChip = (folium) => {
 
     return () => {
         window.cancelAnimationFrame(rafId);
+        try { observer.disconnect(); } catch { /* 已断开 */ }
         if (prewarmTimer !== null) window.clearTimeout(prewarmTimer);
         if (hideTimer !== null) window.clearTimeout(hideTimer);
         window.removeEventListener('resize', schedule);
