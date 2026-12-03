@@ -253,6 +253,8 @@ let editorOverlay = null;
  */
 const openEditor = (folium, source) => {
     if (editorOverlay) return;
+    // 真操作台一开，预热那份就先拆掉：两套引擎一起跑会掉帧、也白占内存。
+    try { destroyWarmEditor(); } catch { /* 还没定义也没关系 */ }
     const host = document.createElement('div');
     host.style.cssText = 'position:fixed;inset:0;z-index:2147483000;background:#0b0b0c;';
     document.body.appendChild(host);
@@ -274,6 +276,530 @@ const openEditor = (folium, source) => {
         onClose: teardown,
     });
     editorOverlay = handle;
+};
+
+/** 播放页面板行里那枚「一键生成」小按钮的属性标记（同一行可能有多个实例）。 */
+const OMAKASE_CHIP_ATTR = 'data-kinetic-omakase-chip';
+/** 当前是不是文字PV；用来决定小按钮显不显示。 */
+const KINETIC_MODE_ID = 'mod:visualizer-kinetic:kinetic';
+
+/** 与宿主面板同一套观感：28px 方角小图标按钮，底色/字色抄面板变量，hover 跟着亮。 */
+const CHIP_CLASS = [
+    'st-t-fast', 'st-focus-inside', 'inline-flex', 'h-7', 'shrink-0', 'items-center', 'justify-center',
+    'rounded-lg', 'whitespace-nowrap', 'text-xs', 'bg-[var(--st-fill)]', 'text-[color:var(--st-t2)]',
+    'transition-[background-color,color,box-shadow,scale,opacity]', 'enabled:active:scale-[0.96]',
+    'enabled:hover:text-[color:var(--st-t1)]', 'enabled:hover:bg-[var(--st-fill2)]',
+    'disabled:cursor-not-allowed',
+].join(' ');
+
+/** 空闲态：一枚星芒图标（和播放条那排小按钮同尺寸）。 */
+const CHIP_ICON = `<svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4.2l1.35 3.85L16.2 9.4l-3.85 1.35L11 14.6l-1.35-3.85L5.8 9.4l3.85-1.35L11 4.2z"/><path d="M17.6 13.6l.85 2.35 2.35.85-2.35.85-.85 2.35-.85-2.35-2.35-.85 2.35-.85.85-2.35z"/></svg>`;
+/** 播放条里那枚跟旁边图标按钮同尺寸，图标也放大到 18。 */
+const CHIP_ICON_BAR = CHIP_ICON.replace('width="15" height="15"', 'width="18" height="18"');
+/** 生成中：一圈转动的弧。 */
+const CHIP_SPINNER = `<svg aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" style="animation:kinetic-chip-spin 0.9s linear infinite"><path d="M12 4.2a7.8 7.8 0 1 1-5.52 2.28"/></svg>`;
+
+const ensureChipStyles = () => {
+    if (document.getElementById('kinetic-chip-style')) return;
+    const style = document.createElement('style');
+    style.id = 'kinetic-chip-style';
+    style.textContent = '@keyframes kinetic-chip-spin{to{transform:rotate(360deg)}}';
+    document.head.appendChild(style);
+};
+
+let omakaseRunning = false;
+
+/**
+ * 预热着的那一份后台操作台：面板一打开就悄悄装到屏幕外，点按钮时只注歌词 + 点大按钮，
+ * 不用每次再解析 4.5MB 的引擎（之前慢主要慢在装页面）。
+ */
+let warmEditor = null;
+let warmIdleTimer = null;
+const WARM_IDLE_MS = 120000;
+
+const clearWarmIdle = () => {
+    if (warmIdleTimer !== null) {
+        window.clearTimeout(warmIdleTimer);
+        warmIdleTimer = null;
+    }
+};
+
+const armWarmIdle = () => {
+    clearWarmIdle();
+    warmIdleTimer = window.setTimeout(destroyWarmEditor, WARM_IDLE_MS);
+};
+
+const destroyWarmEditor = () => {
+    clearWarmIdle();
+    const entry = warmEditor;
+    warmEditor = null;
+    if (!entry) return;
+    try { entry.handle?.destroy(); } catch (error) { console.warn('[kinetic] 关闭预热操作台失败', error); }
+    entry.host.remove();
+};
+
+const ensureWarmEditor = (folium) => {
+    if (warmEditor) return warmEditor;
+    const host = document.createElement('div');
+    // 留在视口内、几乎全透明：放到屏幕外（-20000px）时 Chrome 会把 iframe 的 rAF 掐到很低，
+    // 引擎的「一键生成」是靠动画帧推进的，一掐就等于卡死。尺寸仍按 1440×900 给，排版量字宽不变。
+    host.style.cssText = 'position:fixed;left:0;top:0;width:1440px;height:900px;opacity:0.01;pointer-events:none;z-index:1;overflow:hidden;';
+    document.body.appendChild(host);
+    const entry = { host, handle: null, ready: false, waiters: [], usedAt: Date.now() };
+    warmEditor = entry;
+    entry.handle = mountEditorOverlay(folium, host, {
+        background: true,
+        themeGetter: () => stageBridge?.theme ?? null,
+        onReady: () => {
+            entry.ready = true;
+            entry.usedAt = Date.now();
+            entry.waiters.splice(0).forEach((fn) => { try { fn(); } catch { /* 忽略 */ } });
+            armWarmIdle();
+        },
+    });
+    return entry;
+};
+
+/** 当前挂着的所有「一键生成」入口（面板里那枚 + 播放条那枚），跑的时候一起转圈。 */
+const activeChips = new Set();
+
+const setIdleChip = (chip) => {
+    chip.disabled = false;
+    chip.innerHTML = Number(chip.dataset.kineticSize) >= 30 ? CHIP_ICON_BAR : CHIP_ICON;
+    chip.style.width = `${chip.dataset.kineticSize || 28}px`;
+    chip.style.padding = '0';
+    chip.setAttribute('aria-label', '一键生成');
+    chip.title = '按当前勾选项直接重新生成这版排版';
+    chip.style.gap = '0';
+};
+
+const setRunningChip = (chip, elapsedMs) => {
+    chip.disabled = true;
+    chip.innerHTML = CHIP_SPINNER;
+    chip.style.width = `${chip.dataset.kineticSize || 28}px`;
+    chip.style.padding = '0';
+    chip.title = `正在按当前勾选项生成 ${(elapsedMs / 1000).toFixed(1)}s，完成后自动回到播放页`;
+};
+
+/**
+ * 后台跑一次「一键生成」：用预热好的那份操作台注一次歌词、点那颗大按钮，
+ * 快照照原路落库并广播。全程不弹浮层、不压历史、不暂停舞台。
+ *
+ * @param {any} folium
+ * @param {HTMLElement | null} chip 触发它的那枚小按钮（跑的时候显示转圈和秒数）
+ */
+const runOmakaseInBackground = (folium) => {
+    if (omakaseRunning) return;
+    if (editorOverlay) {
+        // 操作台已经开着：让用户在里面点，别开第二份引擎抢资源。
+        try { folium.ui?.toast?.('操作台已打开，在里面点「一键生成」就行', { type: 'info' }); } catch { /* 忽略 */ }
+        return;
+    }
+    omakaseRunning = true;
+
+    const startedAt = Date.now();
+    const entry = ensureWarmEditor(folium);
+    entry.usedAt = startedAt;
+    window.__kineticOmakase = { startedAt, warm: entry.ready, ms: null, ok: null };
+
+    let settled = false;
+    const label = () => { if (!settled) activeChips.forEach((item) => setRunningChip(item, Date.now() - startedAt)); };
+    label();
+    const tick = window.setInterval(label, 100);
+
+    const finish = (ok) => {
+        if (settled) return;
+        settled = true;
+        window.clearInterval(tick);
+        window.clearTimeout(watchdog);
+        activeChips.forEach((item) => setIdleChip(item));
+        omakaseRunning = false;
+        entry.usedAt = Date.now();
+        if (warmEditor === entry) armWarmIdle();
+        if (window.__kineticOmakase) {
+            window.__kineticOmakase.ms = Date.now() - startedAt;
+            window.__kineticOmakase.ok = ok;
+        }
+        // 广播可能没赶上渲染页：从存盘再推一次，保证画面立刻变。
+        try { stageBridge?.refresh?.(); } catch (error) { console.warn('[kinetic] 重放工程失败', error); }
+        try {
+            folium.ui?.toast?.(ok ? '已按当前选项重新生成' : '一键生成没跑完，打开操作台试试', { type: ok ? 'success' : 'error' });
+        } catch { /* 没有 toast 权限就静默：按钮本身已经给了反馈 */ }
+    };
+
+    const watchdog = window.setTimeout(() => finish(false), 25000);
+
+    const whenReady = () => (entry.ready ? Promise.resolve() : new Promise((resolve) => { entry.waiters.push(resolve); }));
+
+    whenReady().then(() => {
+        if (settled) return null;
+        // 页面里的歌词还跟外面一样就不用重注，直接点；换歌换皮肤才重注并给它一点时间落界面。
+        let same = false;
+        try {
+            same = entry.handle.signature() === entry.handle.injectedSignature();
+        } catch { same = false; }
+        if (!same) {
+            try { entry.handle.inject(); } catch (error) { console.warn('[kinetic] 注入歌词失败', error); }
+        }
+        return entry.handle.startAuto({ settleMs: same ? 40 : 620 }).then((result) => finish(result.ok !== false));
+    }).catch((error) => {
+        console.warn('[kinetic] 后台生成失败', error);
+        finish(false);
+    });
+};
+
+/**
+ * 在播放页右下面板「歌词样式 / 文字PV」这一行，名称按钮与「标准」之间浮一枚小按钮。
+ *
+ * 做法是「贴在面板行上面」而不是插进面板的 DOM：面板是 React 画的，往里塞节点会在
+ * 宿主重建行时把 React 的子树弄乱（实测能整页白屏）。所以按钮挂在 body 上，按面板的行
+ * 位置算坐标，位置跟着面板滑动/重排一起更新；样式仍借面板那套 --st-* 变量，看起来是一体的。
+ *
+ * @param {any} folium
+ */
+const installOmakaseChip = (folium) => {
+    const isKinetic = () => {
+        try {
+            return folium.visualizer.getMode() === KINETIC_MODE_ID;
+        } catch {
+            return false;
+        }
+    };
+
+    const chip = document.createElement('button');
+    ensureChipStyles();
+    chip.type = 'button';
+    chip.setAttribute(OMAKASE_CHIP_ATTR, '1');
+    chip.className = CHIP_CLASS;
+    // 和「标准」同高、同样圆角的独立小方块，不和旁边那颗挤在一个视觉块里。
+    chip.style.cssText = 'position:fixed;display:none;z-index:2147482000;height:28px;';
+    chip.dataset.kineticSize = '28';
+    setIdleChip(chip);
+    chip.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        runOmakaseInBackground(folium);
+    });
+    document.body.appendChild(chip);
+    activeChips.add(chip);
+
+    /* ---- 底部播放条右侧图标排里，再挂一枚同尺寸的一键生成 ---- */
+    const barChip = document.createElement('button');
+    barChip.type = 'button';
+    barChip.setAttribute(OMAKASE_CHIP_ATTR, '1');
+    barChip.className = 'inline-flex items-center justify-center shrink-0 transition-colors';
+    barChip.dataset.kineticSize = '22';
+    barChip.dataset.kineticBar = '1';
+    // 照抄「播放MV」那枚的骨相：透明底、无描边、字色跟着播放条、hover 才浮一层浅灰（127,127,127,.16）。
+    // 尺寸取 22 是因为 MV 与右侧图标排之间只有 24px 的空隙，塞 26 会压到循环按钮的触区。
+    barChip.style.cssText = 'display:none;position:absolute;left:calc(100% + 1px);top:50%;transform:translateY(-50%);'
+        + 'width:22px;height:22px;padding:0;border:0;border-radius:7px;background:transparent;color:#f2efe9;'
+        + 'flex:none;cursor:pointer;transition:background .15s,opacity .15s;';
+    barChip.addEventListener('mouseenter', () => { barChip.style.background = 'rgba(127,127,127,.16)'; });
+    barChip.addEventListener('mouseleave', () => { barChip.style.background = 'transparent'; });
+    setIdleChip(barChip);
+    barChip.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        runOmakaseInBackground(folium);
+    });
+    activeChips.add(barChip);
+
+    /** 面板那一行：整行、名称按钮、右边的「标准」chip（没有也能算位置）。 */
+    const findRow = () => {
+        const buttons = [...document.querySelectorAll('button[aria-haspopup="true"][aria-label]')];
+        const nameButton = buttons.find((button) => {
+            const label = button.getAttribute('aria-label') || '';
+            return /歌词样式|lyric/i.test(label) && button.offsetParent;
+        });
+        if (!nameButton) return null;
+        const row = nameButton.parentElement;
+        if (!row) return null;
+        const standard = [...row.querySelectorAll('button')]
+            .find((button) => button !== chip && button.textContent.trim() === '标准');
+        return { row, nameButton, standard };
+    };
+
+    let targets = null;
+    let lastQueryAt = 0;
+    let lastKey = '';
+    let visible = false;
+    let prewarmTimer = null;
+    let hideTimer = null;
+
+    /**
+     * 名称按钮是 flex-1，它的悬停底色一直铺到「标准」左边，chip 落在里面就像还圈在一个框里。
+     * 给它右边留 40px（chip 28 + 两边空隙），chip 就真正独立出来了；挪走/换样式时必须还回去。
+     */
+    let gapNode = null;
+    const GAP_PX = 40;
+    const reserveGap = (node) => {
+        if (gapNode && gapNode !== node) releaseGap();
+        gapNode = node;
+        if (node.style.marginRight === `${GAP_PX}px`) return;
+        node.style.marginRight = `${GAP_PX}px`;
+    };
+    const releaseGap = () => {
+        if (!gapNode) return;
+        gapNode.style.marginRight = '';
+        gapNode = null;
+    };
+
+    /** 面板那套 --st-* 变量定义在面板子树里，挂在 body 上的按钮看不到；抄到按钮自己身上。 */
+    const copyPanelVars = (found) => {
+        const panelStyle = window.getComputedStyle(found.row);
+        ['--st-fill', '--st-fill2', '--st-t1', '--st-t2', '--st-t3', '--st-line'].forEach((name) => {
+            const value = panelStyle.getPropertyValue(name).trim();
+            if (value) chip.style.setProperty(name, value);
+        });
+        // 变量抄不到（面板换了套实现）或抄来仍有色差时，直接照「标准」算出来的底色和字色描一遍。
+        if (found.standard) {
+            const standardStyle = window.getComputedStyle(found.standard);
+            chip.style.background = standardStyle.backgroundColor;
+            chip.style.color = standardStyle.color;
+        } else if (!panelStyle.getPropertyValue('--st-fill').trim()) {
+            chip.style.background = '';
+        }
+    };
+
+    const refreshTargets = () => {
+        targets = findRow();
+        if (targets) {
+            try { copyPanelVars(targets); } catch { /* 面板换实现也不让按钮消失 */ }
+        }
+        return targets;
+    };
+
+    const schedulePrewarm = () => {
+        if (warmEditor || omakaseRunning || prewarmTimer !== null) return;
+        // 面板刚滑出来时别立刻拉引擎，等它停稳一点再装，避免和动画抢主线程。
+        prewarmTimer = window.setTimeout(() => {
+            prewarmTimer = null;
+            if ((!visible && !barVisible) || warmEditor || omakaseRunning || editorOverlay) return;
+            try { ensureWarmEditor(folium); } catch (error) { console.warn('[kinetic] 预热操作台失败', error); }
+        }, 800);
+    };
+
+    const show = () => {
+        if (hideTimer !== null) {
+            window.clearTimeout(hideTimer);
+            hideTimer = null;
+        }
+        if (visible) return;
+        visible = true;
+        lastKey = '';
+        chip.style.visibility = 'hidden';
+        chip.style.display = 'inline-flex';
+        schedulePrewarm();
+    };
+
+    const hide = () => {
+        if (prewarmTimer !== null) {
+            window.clearTimeout(prewarmTimer);
+            prewarmTimer = null;
+        }
+        if (!visible) return;
+        visible = false;
+        chip.style.display = 'none';
+        releaseGap();
+        // 收起面板一秒内常常又会打开：等 4 秒再拆预热引擎，避免来回开关反复装页面。
+        if (hideTimer === null) {
+            hideTimer = window.setTimeout(() => {
+                hideTimer = null;
+                if (!visible && !barVisible) destroyWarmEditor();
+            }, 4000);
+        }
+    };
+
+    /** 每帧跟着面板走：之前 100ms 轮询在面板滑动时会让按钮 visibly 拖在后面。 */
+    let rafId = 0;
+
+    /* ---- 播放条那枚：直接长在「播放MV」右边，跟它同尺寸 ---- */
+    let barSlot = null;
+    let barQueryAt = 0;
+    let barColorAt = 0;
+    let barVisible = false;
+
+    /**
+     * 走带条右侧的插件槽（`progress.trailing`，里面装着「播放MV」）。
+     * 我们的按钮插进这个槽里当兄弟节点：位置、行高、间距全交给播放条自己的 flex 排，
+     * 不再用 fixed 浮层硬贴——那样条一收起按钮就悬在半空，像贴图。
+     */
+    const findBarSlot = () => {
+        const wraps = [...document.querySelectorAll('div[title="点一下打开命令面板"]')]
+            .map((node) => ({ node, rect: node.getBoundingClientRect() }))
+            .filter(({ rect }) => rect.width > 200 && rect.height > 40 && rect.bottom < window.innerHeight + 4 && rect.top > window.innerHeight * 0.5);
+        const wrap = wraps[0];
+        if (!wrap) return null;
+        const slot = wrap.node.querySelector('[data-folium-slot="progress.trailing"]');
+        if (!slot) return null;
+        const mv = slot.querySelector('[data-folium-kind="progress-button"]');
+        return { slot, mv, bar: wrap.node };
+    };
+
+    /**
+     * 贴在「播放MV」右边那道空隙里，但**不占位**：绝对定位、脱离 flex 流。
+     * 之前把按钮当兄弟节点插进槽里，槽从 26 涨到 56，MV 跟着左移 30px、右侧时间也一起挪了；
+     * 改成脱流以后槽仍是 26，MV、时间、循环按钮全都在原位，插件那套排布一点没动。
+     */
+    /**
+     * 「播放MV」那枚真正的按钮住在宿主给的 shadow root 里，字号颜色用的是 --text-secondary（比正文淡一档）。
+     * 直接读它算出来的颜色，我们的星芒才和它同一个色温；读不到（宿主换实现）再退回槽位本身的字色。
+     */
+    const mvColor = (found) => {
+        try {
+            const btn = found.mv && found.mv.shadowRoot && found.mv.shadowRoot.querySelector('button');
+            if (btn) return window.getComputedStyle(btn).color;
+            if (found.mv) return window.getComputedStyle(found.mv).color;
+        } catch { /* 忽略 */ }
+        return '';
+    };
+
+    const attachBarChip = (found) => {
+        if (!found) return false;
+        const slot = found.slot;
+        if (slot.style.position !== 'relative') slot.style.position = 'relative';
+        if (barChip.parentElement !== slot) {
+            slot.appendChild(barChip);
+            // 只在刚挂上时读一次 MV 的字色（每帧都读会白白吃一次强制样式计算）。
+            const color = mvColor(found);
+            if (color) barChip.style.color = color;
+        }
+        return true;
+    };
+
+    const hideBarChip = () => {
+        if (!barVisible) return;
+        barVisible = false;
+        barChip.style.display = 'none';
+    };
+
+    const syncBarChip = () => {
+        if (!isKinetic()) {
+            hideBarChip();
+            return;
+        }
+        const now = performance.now();
+        if (now - barQueryAt > 400 || (barSlot && !barSlot.slot.isConnected)) {
+            barQueryAt = now;
+            barSlot = findBarSlot();
+        }
+        if (!barSlot) {
+            hideBarChip();
+            return;
+        }
+        if (!attachBarChip(barSlot)) {
+            hideBarChip();
+            return;
+        }
+        if (barSlot.mv && now - barColorAt > 1000) {
+            barColorAt = now;
+            const color = mvColor(barSlot);
+            if (color) barChip.style.color = color;
+        }
+        if (!barVisible) {
+            barVisible = true;
+            barChip.style.display = 'inline-flex';
+            schedulePrewarm();
+        }
+    };
+
+    /**
+     * 面板收起后 React 未必立刻卸载这一行：有时只是把整块透明度拉到 0 或平移到屏幕外。
+     * 光看 offsetParent 会以为还在，按钮就会孤零零浮在舞台上（看着像贴图）。所以沿祖先查一遍
+     * 显隐/透明度，再看它是不是还落在视口里。
+     */
+    const stillOnScreen = (node) => {
+        if (!node || !node.isConnected) return false;
+        let el = node;
+        while (el && el !== document.body) {
+            const style = window.getComputedStyle(el);
+            if (style.display === 'none' || style.visibility === 'hidden') return false;
+            if (Number(style.opacity) < 0.55) return false;
+            el = el.parentElement;
+        }
+        const rect = node.getBoundingClientRect();
+        if (rect.width < 6 || rect.height < 6) return false;
+        if (rect.right < 4 || rect.bottom < 4 || rect.left > window.innerWidth - 4 || rect.top > window.innerHeight - 4) return false;
+        return true;
+    };
+
+    const frameStep = () => {
+        rafId = window.requestAnimationFrame(frameStep);
+        const now = performance.now();
+        try { syncBarChip(); } catch (error) { console.warn('[kinetic] 播放条按钮同步失败', error); }
+        if (!visible) {
+            // 面板还没开：低频瞄一眼这一行在不在，不占多少资源。
+            if (now - lastQueryAt < 500) return;
+            lastQueryAt = now;
+            try { place(); } catch (error) { console.warn('[kinetic] 一键生成按钮定位失败', error); }
+            return;
+        }
+        if (!targets || now - lastQueryAt > 300) {
+            lastQueryAt = now;
+            refreshTargets();
+        }
+        const found = targets;
+        if (!found || !stillOnScreen(found.row) || !stillOnScreen(found.nameButton)) {
+            hide();
+            return;
+        }
+        const rowRect = found.row.getBoundingClientRect();
+        const nameRect = found.nameButton.getBoundingClientRect();
+        reserveGap(found.nameButton);
+        const standardRect = found.standard ? found.standard.getBoundingClientRect() : null;
+        const width = chip.offsetWidth || 28;
+        const leftBound = nameRect.right;
+        const rightBound = standardRect ? standardRect.left : rowRect.right - 36;
+        const space = rightBound - leftBound;
+        // 居中放在名称按钮与「标准」之间：两边都留出空隙，看起来是独立的一颗。
+        const left = space >= width + 6
+            ? leftBound + (space - width) / 2
+            : rightBound - width - 4;
+        const top = rowRect.top + (rowRect.height - 28) / 2;
+        const key = `${Math.round(left)}|${Math.round(top)}|${width}`;
+        if (key === lastKey) return;
+        lastKey = key;
+        chip.style.left = `${Math.round(left)}px`;
+        chip.style.top = `${Math.round(top)}px`;
+        chip.style.visibility = 'visible';
+    };
+
+    rafId = window.requestAnimationFrame(frameStep);
+
+    const place = () => {
+        if (!isKinetic()) {
+            hide();
+            return;
+        }
+        const found = refreshTargets();
+        if (!found) {
+            hide();
+            return;
+        }
+        show();
+    };
+
+    const schedule = () => { try { place(); } catch (error) { console.warn('[kinetic] 一键生成按钮定位失败', error); } };
+    schedule();
+    try {
+        folium.events.on('visualizer.modeChanged', schedule);
+    } catch (error) {
+        console.warn('[kinetic] 监听样式切换失败', error);
+    }
+    window.addEventListener('resize', schedule);
+
+    return () => {
+        window.cancelAnimationFrame(rafId);
+        if (prewarmTimer !== null) window.clearTimeout(prewarmTimer);
+        if (hideTimer !== null) window.clearTimeout(hideTimer);
+        window.removeEventListener('resize', schedule);
+        activeChips.delete(chip);
+        activeChips.delete(barChip);
+        chip.remove();
+        barChip.remove();
+        destroyWarmEditor();
+    };
 };
 
 /**
@@ -705,4 +1231,7 @@ export default function activate(folium) {
     } catch (error) {
         console.warn('[kinetic] 操作台命令注册失败', error);
     }
+
+    // 播放页面板行的小按钮：切到文字PV 就挂上去，点一下后台跑生成。
+    return installOmakaseChip(folium);
 }

@@ -70,11 +70,15 @@ const themePayload = (theme) => (theme ? {
  *
  * @param {any} folium
  * @param {HTMLElement} container 全屏浮层容器（调用方负责 append / remove）
- * @param {{ theme?: any; onClose?: () => void }} options
- * @returns {{ destroy: () => void }}
+ * @param {{ theme?: any; themeGetter?: () => any; onClose?: () => void; onReady?: () => void; background?: boolean; autoGenerate?: boolean; onDone?: (ok: boolean, reason?: string) => void }} options
+ * @returns {{ destroy: () => void; isReady: () => boolean; inject: () => void; startAuto: (options?: { settleMs?: number }) => Promise<{ ok: boolean; reason?: string }>; signature: () => string; injectedSignature: () => string }}
  */
 export const mountEditorOverlay = (folium, container, options = {}) => {
     const close = typeof options.onClose === 'function' ? options.onClose : () => undefined;
+    // 后台生成：不压历史、不挂 Esc / 滑动、不同步走带，只借这个编辑台跑一次「一键生成」。
+    const background = options.background === true;
+    const autoGenerate = options.autoGenerate === true;
+    const onDone = typeof options.onDone === 'function' ? options.onDone : null;
     const wrap = document.createElement('div');
     // 全面屏手机：底部手势条会盖住操作台的走带条，这里让出 safe-area，整页缩到可用区域内。
     wrap.style.cssText = 'position:absolute;top:0;left:0;right:0;bottom:env(safe-area-inset-bottom, 0px);overflow:hidden;background:#0b0b0c;';
@@ -105,20 +109,22 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
     const historyId = `kinetic-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
     let pushedHistory = false;
     const onPopState = () => { close(); };
-    try {
-        history.pushState({ ...(history.state || {}), [HISTORY_KEY]: historyId }, '', location.href);
-        pushedHistory = true;
-        window.addEventListener('popstate', onPopState);
-    } catch {
-        // 个别 WebView 禁 pushState：下面左缘滑动仍然可用
-    }
-    disposers.push(() => {
-        window.removeEventListener('popstate', onPopState);
-        // 正常关闭时把这条历史记录退掉，别让用户按两次返回才退出页面。
+    if (!background) {
         try {
-            if (pushedHistory && history.state && history.state[HISTORY_KEY] === historyId) history.back();
-        } catch { /* 忽略 */ }
-    });
+            history.pushState({ ...(history.state || {}), [HISTORY_KEY]: historyId }, '', location.href);
+            pushedHistory = true;
+            window.addEventListener('popstate', onPopState);
+        } catch {
+            // 个别 WebView 禁 pushState：下面左缘滑动仍然可用
+        }
+        disposers.push(() => {
+            window.removeEventListener('popstate', onPopState);
+            // 正常关闭时把这条历史记录退掉，别让用户按两次返回才退出页面。
+            try {
+                if (pushedHistory && history.state && history.state[HISTORY_KEY] === historyId) history.back();
+            } catch { /* 忽略 */ }
+        });
+    }
 
     // 没有把返回转给 history 的壳（三键导航、老 WebView）：屏幕左右边缘往内划也能关掉。
     let swipe = null;
@@ -156,24 +162,45 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
         }
     };
     const onSwipeEnd = () => { swipe = null; };
-    wrap.addEventListener('touchstart', onSwipeStart, { passive: true });
-    wrap.addEventListener('touchmove', onSwipeMove, { passive: true });
-    wrap.addEventListener('touchend', onSwipeEnd, { passive: true });
-    wrap.addEventListener('touchcancel', onSwipeEnd, { passive: true });
-    disposers.push(() => {
-        wrap.removeEventListener('touchstart', onSwipeStart);
-        wrap.removeEventListener('touchmove', onSwipeMove);
-        wrap.removeEventListener('touchend', onSwipeEnd);
-        wrap.removeEventListener('touchcancel', onSwipeEnd);
-    });
+    if (!background) {
+        wrap.addEventListener('touchstart', onSwipeStart, { passive: true });
+        wrap.addEventListener('touchmove', onSwipeMove, { passive: true });
+        wrap.addEventListener('touchend', onSwipeEnd, { passive: true });
+        wrap.addEventListener('touchcancel', onSwipeEnd, { passive: true });
+        disposers.push(() => {
+            wrap.removeEventListener('touchstart', onSwipeStart);
+            wrap.removeEventListener('touchmove', onSwipeMove);
+            wrap.removeEventListener('touchend', onSwipeEnd);
+            wrap.removeEventListener('touchcancel', onSwipeEnd);
+        });
+    }
 
     const playback = folium.playback.getState();
-    const songKeys = resolveSongKeys(playback.song);
-    const songKey = songKeys[0] || null;
-    const lines = folium.lyrics.getLines();
-    const lrc = toLrc(lines);
-    const theme = options.theme || null;
-    const fontFamily = resolveFontFamily(theme);
+    let songKeys = resolveSongKeys(playback.song);
+    let songKey = songKeys[0] || null;
+    let lines = folium.lyrics.getLines();
+    let lrc = toLrc(lines);
+    let theme = options.theme || null;
+    let fontFamily = resolveFontFamily(theme);
+
+    /** 每次注入前现读一次歌曲 / 歌词 / 主题：预热的那份编辑台要能跟着换歌换皮肤复用。 */
+    const refreshContext = () => {
+        let song = null;
+        try { song = folium.playback.getState().song; } catch { song = null; }
+        songKeys = resolveSongKeys(song);
+        songKey = songKeys[0] || null;
+        try { lines = folium.lyrics.getLines(); } catch { lines = []; }
+        lrc = toLrc(lines);
+        if (typeof options.themeGetter === 'function') {
+            try { theme = options.themeGetter() || theme; } catch { /* 保底用上一次的 */ }
+        }
+        fontFamily = resolveFontFamily(theme);
+    };
+
+    /** 只用来判断「这份页面里的东西还跟外面一不一样」，不用很精确，换歌/换词/换皮肤都要能变。 */
+    const signatureOf = () => `${songKey || ''}|${lrc.length}|${lrc.slice(0, 48)}|${String((theme && (theme.id || theme.name || theme.key)) || '')}`;
+    let injectedSignature = '';
+    let injectedAt = 0;
 
     const post = (message) => {
         frame.contentWindow?.postMessage({ source: MOD_SOURCE, ...message }, '*');
@@ -182,6 +209,7 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
     /** 把歌词与存过的工程注进去；页面没就绪就等它的 ready。 */
     const sendInject = () => {
         if (!ready) return;
+        refreshContext();
         const saved = readKineticProjectMany(songKeys) || {};
         post({
             type: 'inject',
@@ -193,7 +221,79 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
             theme: themePayload(theme),
             fontFamily,
         });
+        injectedSignature = signatureOf();
+        injectedAt = Date.now();
     };
+
+    /* ---- 后台一键生成：等页面就绪 → 点编辑台那颗「一键生成」→ 等快照落库 ---- */
+    let autoState = 'idle';
+    let autoClickedAt = 0;
+    const autoWatchdogs = [];
+    let autoDone = null;
+    const finishAuto = (ok, reason) => {
+        if (autoState === 'done' || autoState === 'idle') return;
+        autoState = 'done';
+        autoWatchdogs.forEach((id) => window.clearTimeout(id));
+        autoWatchdogs.length = 0;
+        if (autoDone) {
+            const resolve = autoDone;
+            autoDone = null;
+            try { resolve({ ok, reason }); } catch { /* 忽略 */ }
+        }
+        try {
+            onDone?.(ok, reason);
+        } catch (error) {
+            console.warn('[kinetic] 一键生成回调失败', error);
+        }
+    };
+    const runAuto = (settleMs = 700) => {
+        if (autoState !== 'idle' && autoState !== 'done') return;
+        autoState = 'waiting';
+        const startedAt = Date.now();
+        let tries = 0;
+        const attempt = () => {
+            if (closed || autoState === 'done') return;
+            let doc = null;
+            try { doc = frame.contentDocument; } catch { doc = null; }
+            const button = doc && doc.getElementById('btnOmakaseBig');
+            if (button && !button.disabled) {
+                try {
+                    button.click();
+                    autoState = 'running';
+                    autoClickedAt = Date.now();
+                    window.__kineticAuto = { clickAt: autoClickedAt, snaps: 0, lastSnapAt: 0, snapBytes: 0, settleMs };
+                    autoWatchdogs.push(window.setTimeout(() => finishAuto(false, 'timeout'), 26000));
+                    return;
+                } catch (error) {
+                    console.warn('[kinetic] 后台点击一键生成失败', error);
+                }
+            }
+            // 页面还在载入引擎 / 按钮暂时禁用：最多等 12 秒。
+            if (Date.now() - startedAt > 12000 || ++tries > 200) {
+                finishAuto(false, 'not-ready');
+                return;
+            }
+            window.setTimeout(attempt, 60);
+        };
+        // 刚注入完的页面要一点时间把工程落到界面上，否则一键生成读的是空工程；
+        // 页面早就注好了（预热复用）就几乎不用等。
+        autoWatchdogs.push(window.setTimeout(attempt, Math.max(0, settleMs)));
+    };
+
+    /** 给外面直接催一次生成，跑完返回结果；同一份预热页面可以反复用。 */
+    const startAuto = (config = {}) => new Promise((resolve) => {
+        if (closed) {
+            resolve({ ok: false, reason: 'closed' });
+            return;
+        }
+        if (autoState === 'done') autoState = 'idle';
+        if (autoState !== 'idle') {
+            resolve({ ok: false, reason: 'busy' });
+            return;
+        }
+        autoDone = resolve;
+        runAuto(typeof config.settleMs === 'number' ? config.settleMs : 700);
+    });
 
     /* ---- 编辑台 → 外层 ---- */
     let channel = null;
@@ -209,6 +309,8 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
         if (data.type === 'ready') {
             ready = true;
             sendInject();
+            try { options.onReady?.(); } catch (error) { console.warn('[kinetic] 就绪回调失败', error); }
+            if (autoGenerate) runAuto();
             return;
         }
 
@@ -218,11 +320,21 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
             // plan 一并存：下次放这首歌能直接复用这份排版，不用引擎再算。
             // 两个键都写：舞台的 song 可能没有 id，只写 id 键就会「存了但播放页读不到」。
             writeKineticProjectMany(songKeys, { ...project, plan: data.plan || project.plan || null });
+            if (window.__kineticAuto) {
+                window.__kineticAuto.snaps += 1;
+                window.__kineticAuto.lastSnapAt = Date.now();
+                try { window.__kineticAuto.snapBytes = JSON.stringify(project).length; } catch { /* 忽略 */ }
+            }
             if (channel) {
                 channel.postMessage({ type: 'project', songKey, songKeys, project });
                 if (data.plan) {
                     channel.postMessage({ type: 'plan', songKey, songKeys, sourceLyrics: lrc, plan: data.plan });
                 }
+            }
+            // 等到带 plan 的那份快照才算生成完（带 plan 说明引擎真的排完了新的一版）。
+            if (autoState === 'running') {
+                const hasPlan = Boolean(data.plan || (project && project.plan));
+                if (hasPlan && Date.now() - autoClickedAt > 100) finishAuto(true, 'done');
             }
             return;
         }
@@ -271,13 +383,22 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
             post({ type: 'seek', time: position });
         }
     };
-    const timer = window.setInterval(syncTransport, 300);
-    disposers.push(() => window.clearInterval(timer));
+    if (!background) {
+        const timer = window.setInterval(syncTransport, 300);
+        disposers.push(() => window.clearInterval(timer));
+    }
 
     /* ---- 关闭：返回钮 / Esc ---- */
     const destroy = () => {
         if (closed) return;
         closed = true;
+        autoWatchdogs.forEach((id) => window.clearTimeout(id));
+        autoWatchdogs.length = 0;
+        if (autoDone) {
+            const resolve = autoDone;
+            autoDone = null;
+            try { resolve({ ok: false, reason: 'closed' }); } catch { /* 忽略 */ }
+        }
         disposers.forEach((fn) => { try { fn(); } catch { /* 忽略 */ } });
         window.removeEventListener('message', onMessage);
         window.removeEventListener('keydown', onKeydown, true);
@@ -336,24 +457,34 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
         }
     };
 
-    window.addEventListener('keydown', onKeydown, true);
-    window.addEventListener('keyup', onKeydown, true);
-    // 初始的 about:blank 会被 srcdoc 顶掉，所以 load 时再重挂一遍，挂到真正的页面 document 上。
-    frame.addEventListener('load', () => {
-        boundDoc = null;
-        innerCleanup?.();
-        innerCleanup = null;
+    if (!background) {
+        window.addEventListener('keydown', onKeydown, true);
+        window.addEventListener('keyup', onKeydown, true);
+        // 初始的 about:blank 会被 srcdoc 顶掉，所以 load 时再重挂一遍，挂到真正的页面 document 上。
+        frame.addEventListener('load', () => {
+            boundDoc = null;
+            innerCleanup?.();
+            innerCleanup = null;
+            bindInnerEsc();
+        });
         bindInnerEsc();
-    });
-    bindInnerEsc();
-    // 兜底：页面自己重建 document 时 250ms 内重挂，覆盖打开/一键生成后的焦点切换。
-    const bindTimer = window.setInterval(() => { bindInnerEsc(); }, 250);
-    disposers.push(() => {
-        window.clearInterval(bindTimer);
-        innerCleanup?.();
-    });
+        // 兜底：页面自己重建 document 时 250ms 内重挂，覆盖打开/一键生成后的焦点切换。
+        const bindTimer = window.setInterval(() => { bindInnerEsc(); }, 250);
+        disposers.push(() => {
+            window.clearInterval(bindTimer);
+            innerCleanup?.();
+        });
+    }
 
     disposers.push(destroy);
 
-    return { destroy };
+    return {
+        destroy,
+        isReady: () => ready,
+        inject: () => sendInject(),
+        startAuto,
+        signature: () => { refreshContext(); return signatureOf(); },
+        injectedSignature: () => injectedSignature,
+        injectedAt: () => injectedAt,
+    };
 };
