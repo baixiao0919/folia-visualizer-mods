@@ -5,9 +5,9 @@
   "bugs": "https://github.com/baixiao0919/folia-visualizer-mods/issues",
   "id": "visualizer-kinetic",
   "name": "文字PV",
-  "version": "1.0.21",
+  "version": "1.0.23",
   "author": "baixiao",
-  "description": "JIZURA 原版文字 PV 引擎：逐字排版、十二套风格（noir / crimson / caution / magenta / paper / hud / mint / specimen / transit / blueprint / rouge / mono）。样式设置面板右侧有「文字PV 操作台」按钮，一键打开整页编辑台；切到文字PV 时，播放页面板「歌词样式」那一行会多出一枚独立的「一键生成」小按钮，底部播放条「播放MV」右边也长着一枚外观同料的，两处都不用进操作台就能按上次的勾选项重新生成；播放条那枚和 MV 影院走同一套 progressButtons 注册表（order 排在 MV 之后），条一展开就跟 MV 同帧出现，不再是轮询后贴上去的；面板那枚改成盯着面板行挂载、当帧摆位，跟着行一起出现，不再闪一下再淡入，底色字色只借面板变量、悬停自己亮；样式照抄「播放MV」的透明图标、hover 才浮浅灰底，容器脱流定位，不占排布位、不挪动 MV 与时间的原有位置。歌词、主题四色与字体由 Folia 自动推入，工程按歌曲自动保存，回到播放页即生效。；手机（Lite 壳）上面板那一排放不下「名称 + 标准」时，这枚按钮自动排到宿主「拆词」胶囊左边，窄屏也看得见。",
+  "description": "JIZURA 原版文字 PV 引擎：逐字排版、十二套风格（noir / crimson / caution / magenta / paper / hud / mint / specimen / transit / blueprint / rouge / mono）。样式设置面板右侧有「文字PV 操作台」按钮，一键打开整页编辑台；切到文字PV 时，播放页面板「歌词样式」那一行会多出一枚独立的「一键生成」小按钮，底部播放条「播放MV」右边也长着一枚外观同料的，两处都不用进操作台就能按上次的勾选项重新生成；播放条那枚和 MV 影院走同一套 progressButtons 注册表（order 排在 MV 之后），条一展开就跟 MV 同帧出现，不再是轮询后贴上去的；面板那枚改成盯着面板行挂载、当帧摆位，跟着行一起出现，不再闪一下再淡入，底色字色只借面板变量、悬停自己亮；样式照抄「播放MV」的透明图标、hover 才浮浅灰底，容器脱流定位，不占排布位、不挪动 MV 与时间的原有位置。歌词、主题四色与字体由 Folia 自动推入，工程按歌曲自动保存，回到播放页即生效。；手机（Lite 壳）上面板那一排快捷参数里，这枚按钮是真嵌进去的一个成员：跟旁边宿主「拆词」同高、同圆角、同字号、同一排间距，排在它左边，不是浮层；切到「提示词」等其它样式时当场收起。桌面端也是嵌进去的 28px 小图标，直接插在「标准」前面同排，不再按坐标浮在行上。",
   "client": "client.mjs",
   "preview": "preview.jpg",
   "permissions": [

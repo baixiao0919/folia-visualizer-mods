@@ -5,7 +5,7 @@
 # Folia 歌词样式模组（文字PV / 提示词）
 
 <p align="center">
-  <img src="assets/badges/kinetic-version.png" height="22" alt="kinetic 1.0.21">
+  <img src="assets/badges/kinetic-version.png" height="22" alt="kinetic 1.0.23">
   <img src="assets/badges/prompt-version.png" height="22" alt="prompt 1.0.8">
   <img src="assets/badges/folia.png" height="22" alt="Folia >= 0.8.0">
   <img src="assets/badges/folium.png" height="22" alt="Folium 2.1">
@@ -18,7 +18,7 @@
 
 | 模组 | 目录 | 版本 | 一句话 |
 | --- | --- | --- | --- |
-| 文字PV | [`visualizer-kinetic`](visualizer-kinetic) | 1.0.21 | 逐字排版的整页 PV 编辑台，十二套风格；播放页面板与走带条各有一枚「一键生成」 |
+| 文字PV | [`visualizer-kinetic`](visualizer-kinetic) | 1.0.23 | 逐字排版的整页 PV 编辑台，十二套风格；播放页面板与走带条各有一枚「一键生成」（面板上那枚按平台分形：桌面是 28px 图标，手机是跟「拆词」同形的胶囊） |
 | 提示词 | [`visualizer-prompt`](visualizer-prompt) | 1.0.8 | 一句一个小窗，逐词打字划下划线，唱到的词带残影飞出去，镜头跟着推近 |
 
 两个模组都不需要账号、不联网。文字PV 的编辑台整页内置在模组里，提示词的 Pixi 运行时打在 `stage/stage.js` 里；歌词、主题四色与字体由 Folia 推入。
@@ -29,7 +29,7 @@
   <tr>
     <td align="center" width="50%">
       <a href="visualizer-kinetic"><img src="visualizer-kinetic/preview.jpg" width="520" alt="文字PV"></a><br>
-      <sub><b>文字PV</b> · <code>visualizer-kinetic</code> 1.0.21<br>红色主题下的整页大字，右侧是播放页设置面板</sub>
+      <sub><b>文字PV</b> · <code>visualizer-kinetic</code> 1.0.23<br>红色主题下的整页大字，右侧是播放页设置面板</sub>
     </td>
     <td align="center" width="50%">
       <a href="visualizer-prompt"><img src="visualizer-prompt/preview.jpg" width="520" alt="提示词"></a><br>
@@ -42,7 +42,7 @@
 
 ## 安装
 
-仓库不发 Release，版本用 tag 标记（`visualizer-kinetic-v1.0.21` / `visualizer-prompt-v1.0.8`），代码以 `main` 为准。
+仓库不发 Release，版本用 tag 标记（`visualizer-kinetic-v1.0.23` / `visualizer-prompt-v1.0.8`），代码以 `main` 为准。
 
 1. 拿包：市场收录通过后，在 Folia「设置 → 模组 → 市场」里直接装；收录前用页面右上「Code → Download ZIP」取整仓。
 2. 装进去：把 `mod.json` 所在的整个目录复制到 `%APPDATA%\Folia\mods\`，或把打包好的 zip 直接拖进「设置 → 模组」面板。
@@ -51,7 +51,7 @@
 
 ## 用法
 
-- **文字PV**：歌词样式面板右侧会出现「文字PV 操作台」，点开是全屏编辑台，可以改字排、风格与时间轴，工程按歌曲自动保存，回到播放页即生效。播放页面板「歌词样式 / 文字PV」那一行和底部走带条「播放MV」右边各有一枚独立小按钮，不进操作台也能按上次的勾选项重新生成。
+- **文字PV**：歌词样式面板右侧会出现「文字PV 操作台」，点开是全屏编辑台，可以改字排、风格与时间轴，工程按歌曲自动保存，回到播放页即生效。播放页面板「歌词样式 / 文字PV」那一行和底部走带条「播放MV」右边各有一枚独立小按钮，不进操作台也能按上次的勾选项重新生成。面板那一枚是嵌进这一排的：桌面端是 28px 小图标，插在右侧「标准」前面；安卓端跟「拆词」同形的带字胶囊，贴在它左边。切到其它样式（如「提示词」）时当场收起，切回来当场回来。
 - **提示词**：装好即用，字号、行距、镜头推近幅度等参数在样式设置面板里调；上传的自定义字体按原字形渲染。
 
 ## 目录
