@@ -40,12 +40,12 @@
 
 预览都是 Folia 0.8.2 实机运行截图（1280×720），就是各目录下的 `preview.jpg`。
 
-## 下载
+## 获取
 
-最新发布：[文字PV 1.0.19 / 提示词 1.0.8](https://github.com/baixiao0919/folia-visualizer-mods/releases/latest)
+仓库不发 Release，版本用 tag 标记（`visualizer-kinetic-v1.0.19` / `visualizer-prompt-v1.0.8`），代码始终以 `main` 为准。
 
-- 文字PV：[visualizer-kinetic.zip](https://github.com/baixiao0919/folia-visualizer-mods/releases/download/visualizer-kinetic-v1.0.19/visualizer-kinetic.zip)（1.4 MB）
-- 提示词：[visualizer-prompt.zip](https://github.com/baixiao0919/folia-visualizer-mods/releases/download/visualizer-prompt-v1.0.8/visualizer-prompt.zip)（0.3 MB）
+- 走市场：等 [folium-compound](https://github.com/chthollyphile/folium-compound) 审查通过后，在 Folia「设置 → 模组 → 市场」里直接装。
+- 手动装：页面右上「Code → Download ZIP」拿整仓，取 `visualizer-kinetic/` 或 `visualizer-prompt/` 目录即可。
 
 ## 安装
 
@@ -70,15 +70,14 @@
 - **1.0.15（文字PV）**：面板按钮与行同帧出现，不再闪一下再淡入。
 - **1.0.13 – 1.0.14（文字PV）**：走带条那枚改注册进 `progressButtons`，面板那枚与「标准」拆开悬停框。
 - **1.0.8 / 1.0.5（字体）**：上传的自定义字体在 iframe / 舞台里按原字形渲染。
-- 更早版本（编辑台返回、一键生成记忆、提示词排版等）见 [Releases](https://github.com/baixiao0919/folia-visualizer-mods/releases)。
+- 更早版本（编辑台返回、一键生成记忆、提示词排版等）见 git 提交历史与同名 tag。
 
 ## 目录
 
 ```
 visualizer-kinetic/    文字PV：client.mjs 接入宿主，editorPage* 是整页编辑台，jizura/ 是引擎
 visualizer-prompt/     提示词：client.mjs 注册样式，stage/ 是预构建的 Pixi 运行时
-assets/                hero.jpg（本页头图）
-docs/screenshots/      早期截图存档
+assets/                hero.jpg 头图、badges/ 徽章
 ```
 
 ## 第三方与许可
