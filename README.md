@@ -7,6 +7,13 @@
 | `visualizer-kinetic/` | `visualizer-kinetic` | 1.0.16 | 「文字PV」：JIZURA 引擎的整页编辑台 |
 | `visualizer-prompt/` | `visualizer-prompt` | 1.0.5 | 「提示词」：逐词打字加残影的歌词样式 |
 
+## 下载
+
+最新发布：[文字PV 1.0.16 / 提示词 1.0.5](https://github.com/baixiao0919/folia-visualizer-mods/releases/latest)
+
+- 文字PV：[visualizer-kinetic.zip](https://github.com/baixiao0919/folia-visualizer-mods/releases/download/visualizer-kinetic-v1.0.16/visualizer-kinetic.zip)（1.4 MB）
+- 提示词：[visualizer-prompt.zip](https://github.com/baixiao0919/folia-visualizer-mods/releases/download/visualizer-kinetic-v1.0.16/visualizer-prompt.zip)（0.3 MB）
+
 ## 更新记录
 
 - 1.0.16（文字PV）：修面板那枚小按钮的悬停。以前底色/字色是拿「标准」算出来的值写进行内样式，两个后果：行内盖掉 CHIP_CLASS 的 `:hover`，鼠标停在自己这枚上不变亮；刷新坐标时若指针正压在「标准」上，就把它的悬停亮色（底 12%、字纯白）抄成常态，挪开也不落回去，看着像两颗一起亮。现在只把面板的 `--st-fill / --st-fill2 / --st-t1 / --st-t2` 变量抄到按钮身上，底色字色和悬停全交给同一套 class；变量抄不到（面板换实现）时用同口径的变量兜底，仍不写行内底色。实测：常态两枚都是底 7% / 字 62%；悬停「标准」时它变 12% 纯白、我们这枚纹丝不动；悬停我们这枚时它变 12% 纯白、「标准」纹丝不动。只改「文字PV」，提示词模组未动。
