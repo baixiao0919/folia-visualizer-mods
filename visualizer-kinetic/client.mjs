@@ -372,19 +372,34 @@ const activeChips = new Set();
 
 const setIdleChip = (chip) => {
     chip.disabled = false;
-    chip.innerHTML = Number(chip.dataset.kineticSize) >= 30 ? CHIP_ICON_BAR : CHIP_ICON;
-    chip.style.width = `${chip.dataset.kineticSize || 28}px`;
-    chip.style.padding = '0';
+    if (chip.dataset.kineticLabel === '1') {
+        // 面板里那枚是带字的长胶囊（和内置样式的快捷参数同一排同一套形），不是方图标。
+        chip.innerHTML = CHIP_ICON + '<span>一键生成</span>';
+        chip.style.width = 'auto';
+        chip.style.padding = '0 9px';
+        chip.style.gap = '5px';
+    } else {
+        chip.innerHTML = Number(chip.dataset.kineticSize) >= 30 ? CHIP_ICON_BAR : CHIP_ICON;
+        chip.style.width = `${chip.dataset.kineticSize || 28}px`;
+        chip.style.padding = '0';
+        chip.style.gap = '0';
+    }
     chip.setAttribute('aria-label', '一键生成');
     chip.title = '按当前勾选项直接重新生成这版排版';
-    chip.style.gap = '0';
 };
 
 const setRunningChip = (chip, elapsedMs) => {
     chip.disabled = true;
-    chip.innerHTML = CHIP_SPINNER;
-    chip.style.width = `${chip.dataset.kineticSize || 28}px`;
-    chip.style.padding = '0';
+    if (chip.dataset.kineticLabel === '1') {
+        chip.innerHTML = CHIP_SPINNER + '<span>生成中</span>';
+        chip.style.width = 'auto';
+        chip.style.padding = '0 9px';
+        chip.style.gap = '5px';
+    } else {
+        chip.innerHTML = CHIP_SPINNER;
+        chip.style.width = `${chip.dataset.kineticSize || 28}px`;
+        chip.style.padding = '0';
+    }
     chip.title = `正在按当前勾选项生成 ${(elapsedMs / 1000).toFixed(1)}s，完成后自动回到播放页`;
 };
 
@@ -478,9 +493,10 @@ const installOmakaseChip = (folium) => {
     chip.type = 'button';
     chip.setAttribute(OMAKASE_CHIP_ATTR, '1');
     chip.className = CHIP_CLASS;
-    // 和「标准」同高、同样圆角的独立小方块，不和旁边那颗挤在一个视觉块里。
-    chip.style.cssText = 'position:fixed;display:none;z-index:2147482000;height:28px;';
-    chip.dataset.kineticSize = '28';
+    // 带字长胶囊，落在「标准」左边；28px 是旧方形版的高度，这里按 26 走。
+    chip.style.cssText = 'position:absolute;display:none;z-index:2147482000;height:26px;';
+    chip.dataset.kineticLabel = '1';
+    chip.dataset.kineticSize = '26';
     setIdleChip(chip);
     chip.addEventListener('click', (event) => {
         event.preventDefault();
@@ -492,19 +508,41 @@ const installOmakaseChip = (folium) => {
 
     /* ---- 底部播放条右侧：跟「播放MV」一样，走宿主的 progressButtons 注册表 ---- */
 
-    /** 面板那一行：整行、名称按钮、右边的「标准」chip（没有也能算位置）。 */
+    /**
+     * 面板那一行：整行、名称区、右边的「标准」。
+     *
+     * 桌面端名称是一颗 `aria-haspopup` 按钮，手机（安卓壳/窄面板）上同一行换成了标题文字 +
+     * 「标准」，ARIA 结构全变，按 aria-label 找会直接找不到（这就是手机上不显示的原因）。
+     * 所以改成按**文案**找：先找「歌词样式」这行标题，再往上找到同时含「标准」的那个容器。
+     */
     const findRow = () => {
-        const buttons = [...document.querySelectorAll('button[aria-haspopup="true"][aria-label]')];
-        const nameButton = buttons.find((button) => {
-            const label = button.getAttribute('aria-label') || '';
-            return /歌词样式|lyric/i.test(label) && button.offsetParent;
-        });
-        if (!nameButton) return null;
-        const row = nameButton.parentElement;
+        const visible = (el) => Boolean(el) && el.offsetParent !== null;
+        const textOf = (el) => (el.textContent || '').replace(/\s+/g, ' ').trim();
+
+        const captions = [...document.querySelectorAll('span,div,p,label')]
+            .filter((el) => el.children.length === 0 && visible(el))
+            .filter((el) => /^(歌词样式|动画模式|Lyric style)$/i.test(textOf(el)));
+        const caption = captions[0] || null;
+
+        const standard = [...document.querySelectorAll('button,div,span')]
+            .filter((el) => el.children.length === 0 && visible(el))
+            .find((el) => textOf(el) === '标准') || null;
+
+        let row = null;
+        if (caption) {
+            let el = caption.parentElement;
+            for (let depth = 0; depth < 6 && el; depth += 1) {
+                if (standard && el.contains(standard)) { row = el; break; }
+                el = el.parentElement;
+            }
+            if (!row) row = caption.parentElement?.parentElement || caption.parentElement;
+        } else if (standard) {
+            row = standard.parentElement?.parentElement || standard.parentElement;
+        }
         if (!row) return null;
-        const standard = [...row.querySelectorAll('button')]
-            .find((button) => button !== chip && button.textContent.trim() === '标准');
-        return { row, nameButton, standard };
+
+        const nameButton = (caption && caption.closest('button')) || caption || row;
+        return { row, nameButton, standard: standard && row.contains(standard) ? standard : null };
     };
 
     let targets = null;
@@ -515,16 +553,16 @@ const installOmakaseChip = (folium) => {
     let hideTimer = null;
 
     /**
-     * 名称按钮是 flex-1，它的悬停底色一直铺到「标准」左边，chip 落在里面就像还圈在一个框里。
-     * 给它右边留 40px（chip 28 + 两边空隙），chip 就真正独立出来了；挪走/换样式时必须还回去。
+     * 名称区是 flex-1，它的悬停底色一直铺到「标准」左边，chip 落在里面就像还圈在一个框里。
+     * 给它右边留一枚 chip 的宽度 + 8px，chip 就真正独立出来了；挪走/换样式时必须还回去。
      */
     let gapNode = null;
-    const GAP_PX = 40;
-    const reserveGap = (node) => {
+    const reserveGap = (node, gap) => {
         if (gapNode && gapNode !== node) releaseGap();
         gapNode = node;
-        if (node.style.marginRight === `${GAP_PX}px`) return;
-        node.style.marginRight = `${GAP_PX}px`;
+        const value = `${gap}px`;
+        if (node.style.marginRight === value) return;
+        node.style.marginRight = value;
     };
     const releaseGap = () => {
         if (!gapNode) return;
@@ -728,26 +766,34 @@ const installOmakaseChip = (folium) => {
         return true;
     };
 
-    /** 把 chip 摆到「名称按钮」和「标准」之间；算完当场置可见，不等下一帧。 */
+    /**
+     * 把 chip 摆到「标准」左边（没有「标准」就贴行右缘）。
+     *
+     * 用 absolute + 页面坐标，不用 fixed：手机上这块面板常被宿主套在带 transform 的壳里，
+     * fixed 会以那个壳为基准，坐标算出来直接落到屏幕外（表现就是「电脑上有、手机上没了」）。
+     */
     const layout = (found) => {
         const rowRect = found.row.getBoundingClientRect();
-        const nameRect = found.nameButton.getBoundingClientRect();
-        reserveGap(found.nameButton);
-        const standardRect = found.standard ? found.standard.getBoundingClientRect() : null;
-        const width = chip.offsetWidth || 28;
-        const leftBound = nameRect.right;
-        const rightBound = standardRect ? standardRect.left : rowRect.right - 36;
-        const space = rightBound - leftBound;
-        // 居中放在名称按钮与「标准」之间：两边都留出空隙，看起来是独立的一颗。
-        const left = space >= width + 6
-            ? leftBound + (space - width) / 2
-            : rightBound - width - 4;
-        const top = rowRect.top + (rowRect.height - 28) / 2;
-        const key = `${Math.round(left)}|${Math.round(top)}|${width}`;
+        const width = chip.offsetWidth || 86;
+        const stdRect = found.standard ? found.standard.getBoundingClientRect() : null;
+        const gap = width + 8;
+        if (found.nameButton && found.nameButton !== found.row && found.nameButton.style) {
+            reserveGap(found.nameButton, gap);
+        } else {
+            releaseGap();
+        }
+        const rowRight = stdRect ? stdRect.left : rowRect.right;
+        let left = rowRight - width - 6;
+        // 行本身很窄时（窄面板）别把 chip 推到行外：至少留 8px 边距。
+        if (left < rowRect.left + 4) left = rowRect.left + 4;
+        const top = rowRect.top + (rowRect.height - 26) / 2;
+        const pageLeft = Math.round(left + window.scrollX);
+        const pageTop = Math.round(top + window.scrollY);
+        const key = `${pageLeft}|${pageTop}|${width}`;
         if (key !== lastKey) {
             lastKey = key;
-            chip.style.left = `${Math.round(left)}px`;
-            chip.style.top = `${Math.round(top)}px`;
+            chip.style.left = `${pageLeft}px`;
+            chip.style.top = `${pageTop}px`;
         }
         if (chip.style.visibility !== 'visible') chip.style.visibility = 'visible';
     };
@@ -1222,6 +1268,46 @@ export default function activate(folium) {
         btn.addEventListener('click', () => openEditor(folium, { theme: panelCtx.getTheme?.() }));
 
         box.appendChild(btn);
+
+        // 第二颗：一键生成。手机上面板的快捷参数行是宿主内置样式专用的（模组 API 没有那一排的位置），
+        // 所以在这里补一个同等入口——设置面板本身就是宿主画的，两个平台都在。
+        const genBtn = document.createElement('button');
+        genBtn.type = 'button';
+        genBtn.style.cssText = btn.style.cssText;
+        genBtn.addEventListener('pointerenter', () => {
+            genBtn.style.background = 'color-mix(in srgb, currentColor 14%, transparent)';
+        });
+        genBtn.addEventListener('pointerleave', () => {
+            genBtn.style.background = 'color-mix(in srgb, currentColor 7%, transparent)';
+        });
+
+        const genIcon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        genIcon.setAttribute('viewBox', '0 0 24 24');
+        genIcon.setAttribute('width', '16');
+        genIcon.setAttribute('height', '16');
+        genIcon.setAttribute('fill', 'none');
+        genIcon.setAttribute('stroke', 'currentColor');
+        genIcon.setAttribute('stroke-width', '1.7');
+        genIcon.setAttribute('stroke-linecap', 'round');
+        genIcon.setAttribute('stroke-linejoin', 'round');
+        genIcon.innerHTML = '<path d="M11 4.2l1.35 3.85L16.2 9.4l-3.85 1.35L11 14.6l-1.35-3.85L5.8 9.4l3.85-1.35L11 4.2z"/>'
+            + '<path d="M17.6 13.6l.85 2.35 2.35.85-2.35.85-.85 2.35-.85-2.35-2.35-.85 2.35-.85.85-2.35z"/>';
+
+        const genText = document.createElement('div');
+        genText.style.cssText = 'display:flex;flex-direction:column;gap:2px;';
+        const genTitle = document.createElement('span');
+        genTitle.textContent = '一键生成';
+        genTitle.style.cssText = 'font-weight:600;line-height:1.4;';
+        const genHint = document.createElement('span');
+        genHint.textContent = '按当前勾选项直接重排这版，不用进操作台';
+        genHint.style.cssText = 'font-size:11px;line-height:1.5;opacity:.6;';
+        genText.appendChild(genTitle);
+        genText.appendChild(genHint);
+
+        genBtn.appendChild(genIcon);
+        genBtn.appendChild(genText);
+        genBtn.addEventListener('click', () => runOmakaseInBackground(folium));
+        box.appendChild(genBtn);
 
         const note = document.createElement('p');
         note.textContent = '改完自动存到这首歌，回到播放页即生效。';
