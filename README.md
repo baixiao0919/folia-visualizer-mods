@@ -4,17 +4,19 @@
 
 | 目录 | 模组 id | 版本 | 说明 |
 | --- | --- | --- | --- |
-| `visualizer-kinetic/` | `visualizer-kinetic` | 1.0.18 | 「文字PV」：JIZURA 引擎的整页编辑台 |
-| `visualizer-prompt/` | `visualizer-prompt` | 1.0.7 | 「提示词」：逐词打字加残影的歌词样式 |
+| `visualizer-kinetic/` | `visualizer-kinetic` | 1.0.19 | 「文字PV」：JIZURA 引擎的整页编辑台 |
+| `visualizer-prompt/` | `visualizer-prompt` | 1.0.8 | 「提示词」：逐词打字加残影的歌词样式 |
 
 ## 下载
 
-最新发布：[文字PV 1.0.18 / 提示词 1.0.7](https://github.com/baixiao0919/folia-visualizer-mods/releases/latest)
+最新发布：[文字PV 1.0.19 / 提示词 1.0.8](https://github.com/baixiao0919/folia-visualizer-mods/releases/latest)
 
-- 文字PV：[visualizer-kinetic.zip](https://github.com/baixiao0919/folia-visualizer-mods/releases/download/visualizer-kinetic-v1.0.18/visualizer-kinetic.zip)（1.4 MB）
-- 提示词：[visualizer-prompt.zip](https://github.com/baixiao0919/folia-visualizer-mods/releases/download/visualizer-prompt-v1.0.7/visualizer-prompt.zip)（0.3 MB）
+- 文字PV：[visualizer-kinetic.zip](https://github.com/baixiao0919/folia-visualizer-mods/releases/download/visualizer-kinetic-v1.0.19/visualizer-kinetic.zip)（1.4 MB）
+- 提示词：[visualizer-prompt.zip](https://github.com/baixiao0919/folia-visualizer-mods/releases/download/visualizer-prompt-v1.0.8/visualizer-prompt.zip)（0.3 MB）
 
 ## 更新记录
+
+- 1.0.19 / 1.0.8：换预览图——两张都取实际播放页：文字PV 是红色主题下「或命中注定我们相遇」大字配播放页设置面板，提示词是黑底星空里逐词小窗（带字数计数、镜头推近）。1280×720 JPEG。模组代码与清单字段都没动。
 
 - 1.0.18 / 1.0.7：清单升到 `"folium": 2`，补上 `repository`（源码仓库）与 `bugs`（反馈入口）两个字段，Folium 2.1 的应用与市场能直接显示它们；`folia` 兼容范围仍是 `>=0.8.0`。模组代码一行未动——v2 只多给模组 `sources` / `i18n` 两个 API，纯渲染模组不声明 `sources` 就不走来源那套，宿主 0.8.2 同时读 v1 与 v2 清单，行为与 1.0.16 / 1.0.5 一致。
 
