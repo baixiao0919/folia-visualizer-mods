@@ -482,10 +482,12 @@ const runOmakaseInBackground = (folium) => {
 const installOmakaseChip = (folium) => {
     const isKinetic = () => {
         try {
-            return folium.visualizer.getMode() === KINETIC_MODE_ID;
-        } catch {
-            return false;
-        }
+            const mode = folium.visualizer.getMode();
+            if (mode === KINETIC_MODE_ID) return true;
+            if (typeof mode === 'string') return false;
+        } catch { /* 忽略 */ }
+        // 安卓壳/Lite 版里 getMode() 可能返回 undefined：退回「舞台是否已挂载」判断。
+        return Boolean(stageBridge);
     };
 
     const chip = document.createElement('button');
@@ -541,8 +543,34 @@ const installOmakaseChip = (folium) => {
         }
         if (!row) return null;
 
+        // 手机（Lite 壳）上这一行不是「名称 + 标准」，而是卡片 + 一串快捷参数胶囊（例如「拆词」）。
+        // 找这排里最靠右的那颗宿主胶囊，我方按钮贴在它左边，位置就跟内置胶囊同一排。
+        const hostChips = [...document.querySelectorAll('button,div,span,a')]
+            .filter((el) => visible(el))
+            .filter((el) => /^(拆词|分词|逐词|单字|逐字)$/.test(textOf(el)))
+            .filter((el) => {
+                const r = el.getBoundingClientRect();
+                return r.width > 30 && r.width < 220 && r.height > 16 && r.height < 64;
+            })
+            .sort((a, b) => {
+                const ra = a.getBoundingClientRect();
+                const rb = b.getBoundingClientRect();
+                return ra.width * ra.height - rb.width * rb.height;
+            });
+        const captionRect = caption ? caption.getBoundingClientRect() : null;
+        const nearby = hostChips
+            .map((el) => ({ el, rect: el.getBoundingClientRect() }))
+            .filter(({ rect }) => !captionRect || Math.abs(rect.top - captionRect.bottom) < 160)
+            .sort((a, b) => b.rect.right - a.rect.right);
+        const hostChip = nearby.length ? nearby[0].el : null;
+
         const nameButton = (caption && caption.closest('button')) || caption || row;
-        return { row, nameButton, standard: standard && row.contains(standard) ? standard : null };
+        return {
+            row,
+            nameButton,
+            standard: standard && row.contains(standard) ? standard : null,
+            hostChip,
+        };
     };
 
     let targets = null;
@@ -767,6 +795,22 @@ const installOmakaseChip = (folium) => {
     };
 
     /**
+     * 几何上还在屏里，但已经被别的层盖住（手机上点开样式下拉，那一排胶囊就压在列表底下）。
+     * 这种时候也要把按钮收走，否则它会浮在展开的列表上。
+     */
+    const covered = (node) => {
+        try {
+            const rect = node.getBoundingClientRect();
+            const stack = document.elementsFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+            const top = stack.find((el) => el !== node && el !== chip);
+            if (!top) return false;
+            return !(top === node || top.contains(node) || node.contains(top));
+        } catch {
+            return false;
+        }
+    };
+
+    /**
      * 把 chip 摆到「标准」左边（没有「标准」就贴行右缘）。
      *
      * 用 absolute + 页面坐标，不用 fixed：手机上这块面板常被宿主套在带 transform 的壳里，
@@ -776,17 +820,28 @@ const installOmakaseChip = (folium) => {
         const rowRect = found.row.getBoundingClientRect();
         const width = chip.offsetWidth || 86;
         const stdRect = found.standard ? found.standard.getBoundingClientRect() : null;
-        const gap = width + 8;
-        if (found.nameButton && found.nameButton !== found.row && found.nameButton.style) {
-            reserveGap(found.nameButton, gap);
-        } else {
+        let left;
+        let top;
+        if (found.hostChip && !stdRect) {
+            // 手机：排在宿主胶囊（拆词）左边，同一条基线。
             releaseGap();
+            const hostRect = found.hostChip.getBoundingClientRect();
+            left = hostRect.left - width - 8;
+            if (left < rowRect.left + 4) left = rowRect.left + 4;
+            top = hostRect.top + (hostRect.height - 26) / 2;
+        } else {
+            const gap = width + 8;
+            if (found.nameButton && found.nameButton !== found.row && found.nameButton.style) {
+                reserveGap(found.nameButton, gap);
+            } else {
+                releaseGap();
+            }
+            const rowRight = stdRect ? stdRect.left : rowRect.right;
+            left = rowRight - width - 6;
+            // 行本身很窄时（窄面板）别把 chip 推到行外：至少留 8px 边距。
+            if (left < rowRect.left + 4) left = rowRect.left + 4;
+            top = rowRect.top + (rowRect.height - 26) / 2;
         }
-        const rowRight = stdRect ? stdRect.left : rowRect.right;
-        let left = rowRight - width - 6;
-        // 行本身很窄时（窄面板）别把 chip 推到行外：至少留 8px 边距。
-        if (left < rowRect.left + 4) left = rowRect.left + 4;
-        const top = rowRect.top + (rowRect.height - 26) / 2;
         const pageLeft = Math.round(left + window.scrollX);
         const pageTop = Math.round(top + window.scrollY);
         const key = `${pageLeft}|${pageTop}|${width}`;
@@ -820,6 +875,18 @@ const installOmakaseChip = (folium) => {
             hide();
             return;
         }
+        // 手机上面板行是折叠卡：点开会弹样式列表，那一排宿主胶囊就收起来了。
+        // 这时把按钮一起收走，别飘在展开的列表上盖住筛选项。
+        if (!found.standard && (!found.hostChip || !stillOnScreen(found.hostChip, 0.05))) {
+            settled = false;
+            hide();
+            return;
+        }
+        if (found.hostChip && covered(found.hostChip)) {
+            settled = false;
+            hide();
+            return;
+        }
         if (!settled && minOpacity(found.row) >= 0.9) settled = true;
         layout(found);
     };
@@ -836,6 +903,18 @@ const installOmakaseChip = (folium) => {
         }
         const found = refreshTargets();
         if (!found) {
+            hide();
+            return;
+        }
+        if (found.hostChip && !stillOnScreen(found.hostChip, 0.05)) {
+            hide();
+            return;
+        }
+        if (!found.standard && !found.hostChip) {
+            hide();
+            return;
+        }
+        if (found.hostChip && covered(found.hostChip)) {
             hide();
             return;
         }

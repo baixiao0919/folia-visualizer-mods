@@ -5,7 +5,7 @@
 # Folia 歌词样式模组（文字PV / 提示词）
 
 <p align="center">
-  <img src="assets/badges/kinetic-version.png" height="22" alt="kinetic 1.0.19">
+  <img src="assets/badges/kinetic-version.png" height="22" alt="kinetic 1.0.21">
   <img src="assets/badges/prompt-version.png" height="22" alt="prompt 1.0.8">
   <img src="assets/badges/folia.png" height="22" alt="Folia >= 0.8.0">
   <img src="assets/badges/folium.png" height="22" alt="Folium 2.1">
@@ -18,7 +18,7 @@
 
 | 模组 | 目录 | 版本 | 一句话 |
 | --- | --- | --- | --- |
-| 文字PV | [`visualizer-kinetic`](visualizer-kinetic) | 1.0.19 | 逐字排版的整页 PV 编辑台，十二套风格；播放页面板与走带条各有一枚「一键生成」 |
+| 文字PV | [`visualizer-kinetic`](visualizer-kinetic) | 1.0.21 | 逐字排版的整页 PV 编辑台，十二套风格；播放页面板与走带条各有一枚「一键生成」 |
 | 提示词 | [`visualizer-prompt`](visualizer-prompt) | 1.0.8 | 一句一个小窗，逐词打字划下划线，唱到的词带残影飞出去，镜头跟着推近 |
 
 两个模组都不需要账号、不联网。文字PV 的编辑台整页内置在模组里，提示词的 Pixi 运行时打在 `stage/stage.js` 里；歌词、主题四色与字体由 Folia 推入。
@@ -29,7 +29,7 @@
   <tr>
     <td align="center" width="50%">
       <a href="visualizer-kinetic"><img src="visualizer-kinetic/preview.jpg" width="520" alt="文字PV"></a><br>
-      <sub><b>文字PV</b> · <code>visualizer-kinetic</code> 1.0.19<br>红色主题下的整页大字，右侧是播放页设置面板</sub>
+      <sub><b>文字PV</b> · <code>visualizer-kinetic</code> 1.0.21<br>红色主题下的整页大字，右侧是播放页设置面板</sub>
     </td>
     <td align="center" width="50%">
       <a href="visualizer-prompt"><img src="visualizer-prompt/preview.jpg" width="520" alt="提示词"></a><br>
@@ -42,7 +42,7 @@
 
 ## 安装
 
-仓库不发 Release，版本用 tag 标记（`visualizer-kinetic-v1.0.19` / `visualizer-prompt-v1.0.8`），代码以 `main` 为准。
+仓库不发 Release，版本用 tag 标记（`visualizer-kinetic-v1.0.21` / `visualizer-prompt-v1.0.8`），代码以 `main` 为准。
 
 1. 拿包：市场收录通过后，在 Folia「设置 → 模组 → 市场」里直接装；收录前用页面右上「Code → Download ZIP」取整仓。
 2. 装进去：把 `mod.json` 所在的整个目录复制到 `%APPDATA%\Folia\mods\`，或把打包好的 zip 直接拖进「设置 → 模组」面板。
