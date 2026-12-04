@@ -275,12 +275,33 @@ const mountPrompt = async (folium, container, ctx) => {
         if (font) injectFont(frame, font);
     };
 
-    const sendSong = () => {
+    /**
+     * 舞台每收到一份 song 就重建一整棵 Pixi 场景（多块全屏 WebGL canvas）。
+     * 手机 GPU 扛不住反复重建，内容没变就别重推；时间轴另外走 time 消息。
+     */
+    let lastSongKey = null;
+    const songKey = (lines, theme) => JSON.stringify([
+        ctx.seed ?? 'prompt',
+        lines.length,
+        lines[0]?.fullText ?? '',
+        lines[lines.length - 1]?.fullText ?? '',
+        theme?.name ?? '',
+        theme?.fontFamily ?? '',
+        ownFont?.family ?? '',
+        Boolean(ctx.staticMode),
+    ]);
+
+    const sendSong = (force = false) => {
         if (!ready) return;
+        const lines = ctx.lines.map(plainLine);
+        const theme = themePayload(effectiveTheme(folium, ctx.getTheme(), ownFont));
+        const key = songKey(lines, theme);
+        if (!force && key === lastSongKey) return;
+        lastSongKey = key;
         post({
             type: 'song',
-            lines: ctx.lines.map(plainLine),
-            theme: themePayload(effectiveTheme(folium, ctx.getTheme(), ownFont)),
+            lines,
+            theme,
             seed: ctx.seed ?? 'prompt',
             // 宿主的「歌词字号」系数不在舞台上下文里，这里按 1 走（页面自身按屏宽分档）。
             fontScale: 1,
@@ -306,17 +327,13 @@ const mountPrompt = async (folium, container, ctx) => {
         if (!data || data.source !== STAGE_READY) return;
         if (data.type === 'boot') {
             ready = true;
-            if (pendingFont) {
-                flushFont();
-                sendSong();
-            } else {
-                sendSong();
-            }
+            if (pendingFont) flushFont();
+            sendSong(true);
             return;
         }
         if (data.type === 'font-ready') {
             // 字体真可用了：按新字形重排一次。
-            sendSong();
+            sendSong(true);
             return;
         }
         if (data.type === 'font-fail') {
@@ -336,7 +353,7 @@ const mountPrompt = async (folium, container, ctx) => {
             if (!ready) {
                 ready = true;
                 if (pendingFont) flushFont();
-                sendSong();
+                sendSong(true);
             }
         }, 400);
     });
@@ -369,7 +386,7 @@ const mountPrompt = async (folium, container, ctx) => {
         if (next !== lastFontSignature) {
             lastFontSignature = next;
             // 主题字体变了：把字节补齐再重推整份（这次拿的是真字形）。
-            ensureFont().then(() => sendSong());
+            ensureFont().then(() => sendSong(true));
         }
     });
 
@@ -382,13 +399,13 @@ const mountPrompt = async (folium, container, ctx) => {
             ownFont = font || null;
             sendFont(ownFont);
             // 字体真注册好之后会回 font-ready，那边再重推一次；这里先按新族名推一版。
-            sendSong();
+            sendSong(true);
         },
     };
     stageBridge = bridge;
 
     // 歌词换了（同一首歌重新解析、加翻译）：重推一次整份。
-    const reload = () => sendSong();
+    const reload = () => sendSong(true);
     if (typeof folium.events?.on === 'function') {
         const off = folium.events.on('lyrics.loaded', reload);
         if (typeof off === 'function') disposers.push(off);
