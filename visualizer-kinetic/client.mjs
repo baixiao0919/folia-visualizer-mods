@@ -204,26 +204,31 @@ const CHIP_ICON = `<svg aria-hidden="true" viewBox="0 0 24 24" width="15" height
 /** 播放条里那枚跟旁边图标按钮同尺寸，图标也放大到 18。 */
 const CHIP_ICON_BAR = CHIP_ICON.replace('width="15" height="15"', 'width="18" height="18"');
 /** 生成中：一圈转动的弧（用 SVG 自带动画，不往宿主 head 里塞 keyframes）。 */
-const CHIP_SPINNER = `<svg aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 4.2a7.8 7.8 0 1 1-5.52 2.28"/><animateTransform attributeName="transform" type="rotate" from="0 12 12" to="360 12 12" dur="0.9s" repeatCount="indefinite"/></svg>`;
+const CHIP_SPINNER = `<svg aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 4.2a7.8 7.8 0 1 1-5.52 2.28"><animateTransform attributeName="transform" type="rotate" from="0 12 12" to="360 12 12" dur="0.9s" repeatCount="indefinite"/></path></svg>`;
 
 let omakaseRunning = false;
 
 const setIdleChip = (chip) => {
     chip.disabled = false;
-    chip.innerHTML = Number(chip.dataset.kineticSize) >= 18 ? CHIP_ICON_BAR : CHIP_ICON;
     chip.style.width = `${chip.dataset.kineticSize || 22}px`;
     chip.style.padding = '0';
     chip.style.gap = '0';
     chip.setAttribute('aria-label', '一键生成');
     chip.title = '按当前勾选项直接重新生成这版排版';
+    // 只在状态真的变化时重建 innerHTML：每 100ms 重写一次会让 SVG 动画不断从头开始，看着就是抖。
+    if (chip.dataset.chipState === 'idle') return;
+    chip.dataset.chipState = 'idle';
+    chip.innerHTML = Number(chip.dataset.kineticSize) >= 18 ? CHIP_ICON_BAR : CHIP_ICON;
 };
 
 const setRunningChip = (chip, elapsedMs) => {
     chip.disabled = true;
-    chip.innerHTML = CHIP_SPINNER;
     chip.style.width = `${chip.dataset.kineticSize || 22}px`;
     chip.style.padding = '0';
     chip.title = `正在按当前勾选项生成 ${(elapsedMs / 1000).toFixed(1)}s，完成后自动回到播放页`;
+    if (chip.dataset.chipState === 'running') return;
+    chip.dataset.chipState = 'running';
+    chip.innerHTML = CHIP_SPINNER;
 };
 
 /** 这一份后台任务现在挂着的按钮（播放条那枚）；转圈、恢复都从这张表走。 */
@@ -315,7 +320,7 @@ const runOmakaseInBackground = (folium) => {
     let settled = false;
     const label = () => { if (!settled) activeChips.forEach((item) => setRunningChip(item, Date.now() - startedAt)); };
     label();
-    const tick = window.setInterval(label, 100);
+    const tick = window.setInterval(label, 500);
 
     const finish = (ok) => {
         if (settled) return;
@@ -376,6 +381,9 @@ const installOmakaseChip = (folium) => {
 
     let barEntry = null;
     const barHosts = new Set();
+    // 宿主重新挂载这份按钮时，先把上一次挂的那颗清掉：
+    // 旧实例留着不摘，点击后会和新实例各显示一颗（一颗空闲、一颗转圈），看着就是“飞出去了”。
+    let barCleanup = null;
 
     const registry = folium.registries && folium.registries.progressButtons;
     if (!registry || typeof registry.register !== 'function') {
@@ -389,7 +397,71 @@ const installOmakaseChip = (folium) => {
             order: 390,
             hideWhenCollapsed: true,
             mount(container, ctx) {
-                // 只画自己这一个按钮，容器与位置都由宿主给；不改宿主节点、不猜布局。
+                if (typeof barCleanup === 'function') {
+                    try { barCleanup(); } catch { /* 旧实例已随宿主卸载 */ }
+                    barCleanup = null;
+                }
+                // 宿主给我们的这层容器脱流、绝对贴到槽右缘：
+                // 留在 flex 流里会让槽从一颗按钮宽变成两颗（B 站 MV 也在这），窄胶囊里直接换行，
+                // 按钮就掉到下一行、看着偏出胶囊。脱流后槽宽度不变，MV 和时间也不动。
+                const hostEl = (container.getRootNode && container.getRootNode().host) || container;
+                const parentSlot = hostEl.parentElement;
+                if (parentSlot && window.getComputedStyle(parentSlot).position === 'static') {
+                    parentSlot.style.position = 'relative';
+                }
+                // 以槽里那颗 MV 按钮为锚点算坐标，不用 top:50%：
+                // 槽被宿主拉高（窄窗口/进度行展开）时，50% 会把按钮顶到图标行下面，转圈就像“跑了”。
+                const anchor = parentSlot
+                    ? [...parentSlot.children].find((el) => el !== hostEl) || null
+                    : null;
+                hostEl.style.cssText = 'position:absolute;display:block;width:22px;height:22px;margin:0;pointer-events:auto;';
+                const place = () => {
+                    if (!parentSlot) return;
+                    const slotRect = parentSlot.getBoundingClientRect();
+                    // 锚点每次现取：宿主可能把 MV 摘掉再挂回来，拿旧引用会量到 0 尺寸。
+                    const anchorNow = [...parentSlot.children]
+                        .find((el) => el !== hostEl && el.getBoundingClientRect().width > 0) || null;
+                    if (!anchorNow) {
+                        hostEl.style.left = `${Math.max(0, slotRect.width - 24)}px`;
+                        hostEl.style.top = `${Math.max(0, (slotRect.height - 22) / 2)}px`;
+                        return;
+                    }
+                    const anchorRect = anchorNow.getBoundingClientRect();
+                    if (!anchorRect.width || !anchorRect.height) return;
+                    hostEl.style.left = `${anchorRect.right - slotRect.left + 1}px`;
+                    hostEl.style.top = `${anchorRect.top - slotRect.top + (anchorRect.height - 22) / 2}px`;
+                };
+                place();
+                // 胶囊展开是一段缩放动画：mount 时量到的 rect 还带 transform，
+                // 直接写死会按 0.6 倍宽度算，动画结束后就短了一截。跟着动画量几百毫秒。
+                let trackUntil = performance.now() + 700;
+                const follow = () => {
+                    place();
+                    if (performance.now() < trackUntil) requestAnimationFrame(follow);
+                };
+                requestAnimationFrame(follow);
+                const onTransitionEnd = () => {
+                    trackUntil = performance.now() + 120;
+                    requestAnimationFrame(follow);
+                };
+                const bumpLayout = () => {
+                    trackUntil = performance.now() + 700;
+                    requestAnimationFrame(follow);
+                };
+                // 点下去时宿主可能正在展开/收起进度行（槽高度、缩放都在变）：
+                // 重新跟一段，转圈始终贴着 MV，不会落到图标行下面。
+                if (parentSlot) {
+                    parentSlot.addEventListener('transitionrun', bumpLayout);
+                    parentSlot.addEventListener('transitionend', onTransitionEnd);
+                }
+                let resizeObserver = null;
+                if (parentSlot && typeof ResizeObserver !== 'undefined') {
+                    resizeObserver = new ResizeObserver(place);
+                    resizeObserver.observe(parentSlot);
+                    if (anchor) resizeObserver.observe(anchor);
+                }
+                window.addEventListener('resize', place);
+
                 const color = (ctx && typeof ctx.getColors === 'function') ? ctx.getColors().text : '';
                 const button = document.createElement('button');
                 button.type = 'button';
@@ -403,12 +475,13 @@ const installOmakaseChip = (folium) => {
                 button.addEventListener('click', (event) => {
                     event.preventDefault();
                     event.stopPropagation();
+                    bumpLayout();
                     runOmakaseInBackground(folium);
                 });
                 container.appendChild(button);
                 setIdleChip(button);
                 activeChips.add(button);
-                barHosts.add(button);
+                barHosts.add(hostEl);
 
                 let offColor = null;
                 if (ctx && typeof ctx.onChange === 'function') {
@@ -417,12 +490,21 @@ const installOmakaseChip = (folium) => {
                         if (next) button.style.color = next;
                     });
                 }
-                return () => {
+                const cleanup = () => {
                     if (typeof offColor === 'function') offColor();
+                    if (resizeObserver) resizeObserver.disconnect();
+                    if (parentSlot) {
+                        parentSlot.removeEventListener('transitionrun', bumpLayout);
+                        parentSlot.removeEventListener('transitionend', onTransitionEnd);
+                    }
+                    window.removeEventListener('resize', place);
                     activeChips.delete(button);
-                    barHosts.delete(button);
+                    barHosts.delete(hostEl);
                     button.remove();
+                    if (barCleanup === cleanup) barCleanup = null;
                 };
+                barCleanup = cleanup;
+                return cleanup;
             },
         });
     } catch (error) {
@@ -1020,5 +1102,6 @@ export default function activate(folium) {
     // 播放页面板行的小按钮：切到文字PV 就挂上去，点一下后台跑生成。
     return installOmakaseChip(folium);
 }
+
 
 
