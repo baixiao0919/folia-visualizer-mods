@@ -5,7 +5,7 @@
   "bugs": "https://github.com/baixiao0919/folia-visualizer-mods/issues",
   "id": "visualizer-kinetic",
   "name": "文字PV",
-  "version": "1.0.27",
+  "version": "1.0.28",
   "author": "baixiao",
   "description": "JIZURA 原版文字 PV 引擎：逐字排版，十二套风格（noir / crimson / hud / mint / transit / blueprint 等）。样式设置面板里打开整页编辑台调风格与逐句镜头，也可按上次勾选一键重出。歌词字体可选本机文件，不选则跟随主题；衬线兜底取自 cdn.jsdmirror.cn。桌面与 Folia Lite 双端可用。",
   "client": "client.mjs",
