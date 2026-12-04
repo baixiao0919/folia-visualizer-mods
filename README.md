@@ -5,8 +5,8 @@
 # Folia 歌词样式模组（文字PV / 提示词）
 
 <p align="center">
-  <img src="assets/badges/kinetic-version.png" height="22" alt="kinetic 1.0.23">
-  <img src="assets/badges/prompt-version.png" height="22" alt="prompt 1.0.8">
+  <img src="assets/badges/kinetic-version.png" height="22" alt="kinetic 1.0.24">
+  <img src="assets/badges/prompt-version.png" height="22" alt="prompt 1.0.9">
   <img src="assets/badges/folia.png" height="22" alt="Folia >= 0.8.0">
   <img src="assets/badges/folium.png" height="22" alt="Folium 2.1">
   <img src="assets/badges/license.png" height="22" alt="MIT">
@@ -23,7 +23,7 @@
   </tr>
   <tr>
     <td><b>文字PV</b><br><code>visualizer-kinetic</code></td>
-    <td>逐字排版的整页 PV 编辑台，十二套风格；播放页面板与走带条各有一枚「一键生成」（面板上那枚按平台分形：桌面是 28px 图标，手机是跟「拆词」同形的胶囊）。</td>
+    <td>逐字排版的整页 PV 编辑台，十二套风格；样式设置面板里点「一键生成」就能按上次的勾选重出一版，走带条上也有一枚同样的按钮。</td>
   </tr>
   <tr>
     <td><b>提示词</b><br><code>visualizer-prompt</code></td>
@@ -31,7 +31,7 @@
   </tr>
 </table>
 
-两个模组都不需要账号、不联网。文字PV 的编辑台整页内置在模组里，提示词的 Pixi 运行时打在 `stage/stage.js` 里；歌词、主题四色与字体由 Folia 推入。
+两个模组都不需要账号。文字PV 的编辑台整页内置在模组里，提示词的 Pixi 运行时打在 `stage/stage.js` 里；歌词、主题四色与字体由 Folia 推入。唯一的网络请求是向 `cdn.jsdmirror.cn` 取 Folia 同款衬线字体（Noto Serif SC）垫底，自己选了字体文件就不必走它。
 
 ## 预览
 
@@ -61,8 +61,14 @@
 
 ## 用法
 
-- **文字PV**：歌词样式面板右侧会出现「文字PV 操作台」，点开是全屏编辑台，可以改字排、风格与时间轴，工程按歌曲自动保存，回到播放页即生效。播放页面板「歌词样式 / 文字PV」那一行和底部走带条「播放MV」右边各有一枚独立小按钮，不进操作台也能按上次的勾选项重新生成。面板那一枚是嵌进这一排的：桌面端是 28px 小图标，插在右侧「标准」前面；安卓端跟「拆词」同形的带字胶囊，贴在它左边。切到其它样式（如「提示词」）时当场收起，切回来当场回来。
-- **提示词**：装好即用，字号、行距、镜头推近幅度等参数在样式设置面板里调；上传的自定义字体按原字形渲染。
+- **文字PV**：歌词样式面板里点「文字PV 操作台」是全屏编辑台，可以改字排、风格与时间轴，工程按歌曲自动保存，回到播放页即生效。面板里还有「一键生成」，不进操作台也能按上次的勾选项重新生成；播放条「播放MV」右边也注册了一枚同样的按钮，收起时一起收起。切到其它样式（如「提示词」）时播放条那一枚自动隐藏，切回来再出现。
+- **提示词**：装好即用，字号、行距、镜头推近幅度等参数在样式设置面板里调。
+
+## 歌词字体
+
+两个模组都不再去读 Folia 的私有歌词库（宿主那套「上传字体」存在它自己的 IndexedDB 里，模组拿不到，也不该拿）。改法是：在「设置 → 模组 → 对应样式 → 歌词字体」里自己选一份本机字体文件（`.ttf` / `.otf` / `.woff2`，上限 24 MB），模组把它存进自己的 `folium.storage`（键 `lyrics_font_file`，只记授权句柄、文件名与大小），下次进播放页自动还原。不选就跟随主题字体。
+
+衬线的兜底仍是 Folia 主程序同款 `Folia Noto Serif SC`，需要联网时从 `cdn.jsdmirror.cn` 取；自己选了字体文件就以选中的为准，不再请求它。
 
 ## 目录
 

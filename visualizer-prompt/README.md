@@ -8,7 +8,13 @@
 
 渲染沿用 Folia 主程序那套 Pixi 运行时，单独装进一个页面（`stage/stage.js`），由宿主推歌词、主题与时间。
 
+## 歌词字体
+
+样式设置面板里的「歌词字体」可以选一份本机字体文件（`.ttf` / `.otf` / `.woff2`，上限 24 MB）。选中后模组把授权句柄和文件名存进自己的 `folium.storage`（键 `lyrics_font_file`），下次进播放页自动还原，并把字节以 `ArrayBuffer` 转进舞台，页面里 `new FontFace` 注册。不选就跟随主题字体；主题指向 Folia 自己那套「上传字体」时按未选择处理——模组不再去读宿主的私有歌词库。
+
 ## 更新记录
+
+- 1.0.9：按模组市场的审查意见整改，只碰公开 API。歌词字体改成「用户自己选文件」：删掉按 `lyrics_uploaded_font` 去 `KineticPlayerDB` 扫库取字节的路径（打开宿主私有库、枚举同源 IndexedDB），改为 `folium.ui.pickFile` 选本机字体 + `folium.storage` 记授权；舞台 iframe 加 `sandbox="allow-scripts"`，不再写它的 document，字体字节用 `ArrayBuffer` postMessage 过去、页面里 `new FontFace` 注册，注册完回执再重推整份。样式设置面板新增「歌词字体」区（文件名状态、选择、清除）。
 
 - 1.0.5：修「歌词字体选上传的自定义字体后画面不生效」。舞台是独立 iframe 文档，宿主的 `@font-face`（含上传字体）它看不到，只传族名必然回落到默认字。现在按 `lyrics_uploaded_font` 从 Folia 缓存库取字体字节（先试 `KineticPlayerDB/api_cache`，读不到再扫全部库与表），转成 data URL 在舞台里补一张 `@font-face`，`document.fonts.load` 完成后再推整份；主题字体变化时重新读一次库（原来只在挂载时读，先选字体后上传读不到）。Folia 0.8.x 实机验证：上传字体按原字形渲染。
 
@@ -18,10 +24,11 @@
 
 - `stage/stage.js` 是预构建产物（rolldown，含 Pixi v8），不是从这个仓库里的源码现场构建出来的。
 - 舞台页通过 `iframe.srcdoc` 装载，页面里的模块脚本会被 `file://` origin 拦掉，所以运行时打成了 IIFE 单文件。
+- 衬线兜底 `Folia Noto Serif SC` 需要联网时从 `cdn.jsdmirror.cn` 取（与 Folia 主程序同一来源）；自己选了字体文件就以选中的为准。
 
 ## 权限
 
-无。模组只做渲染，不读播放状态、不联网。
+`filesystem.data`：读写模组自己的 `folium.storage`，用来记住用户选的字体文件授权与文件名；模组本身不读播放状态。
 
 ## 第三方
 

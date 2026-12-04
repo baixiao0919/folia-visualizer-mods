@@ -88,6 +88,9 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
     frame.title = '文字PV 操作台';
     frame.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;border:0;';
     frame.setAttribute('allow', 'autoplay');
+    // 只给脚本权限：页面拿不到宿主 origin，localStorage / IndexedDB 一律不可见；
+    // 与宿主的交互全走 postMessage（jizura/editor-host.js）。
+    frame.setAttribute('sandbox', 'allow-scripts');
     // 与渲染页同一条路：html 当字符串进 srcdoc，<base> 把 ./editor-host.js 指回 jizura/。
     frame.srcdoc = withBase(editorHtml);
     wrap.appendChild(frame);
@@ -102,78 +105,10 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
     let ready = false;
     let closed = false;
 
-    /* ---- 安卓返回：历史记录 + 左缘滑动 ---- */
-    // WebView 的系统返回键/全面屏滑动手势，多数实现是走 history.back()。
-    // 所以打开编辑台时压一条历史记录：系统返回 → popstate → 关台，回到播放页。
-    const HISTORY_KEY = '__kineticEditor';
-    const historyId = `kinetic-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
-    let pushedHistory = false;
-    const onPopState = () => { close(); };
-    if (!background) {
-        try {
-            history.pushState({ ...(history.state || {}), [HISTORY_KEY]: historyId }, '', location.href);
-            pushedHistory = true;
-            window.addEventListener('popstate', onPopState);
-        } catch {
-            // 个别 WebView 禁 pushState：下面左缘滑动仍然可用
-        }
-        disposers.push(() => {
-            window.removeEventListener('popstate', onPopState);
-            // 正常关闭时把这条历史记录退掉，别让用户按两次返回才退出页面。
-            try {
-                if (pushedHistory && history.state && history.state[HISTORY_KEY] === historyId) history.back();
-            } catch { /* 忽略 */ }
-        });
-    }
-
-    // 没有把返回转给 history 的壳（三键导航、老 WebView）：屏幕左右边缘往内划也能关掉。
-    let swipe = null;
-    const EDGE = 28;
-    const viewWidth = (target) => {
-        if (target && target.documentElement) return target.documentElement.clientWidth || window.innerWidth;
-        return (target && target.clientWidth) || window.innerWidth;
-    };
-    const onSwipeStart = (event) => {
-        const point = event.touches && event.touches[0];
-        if (!point) return;
-        const width = viewWidth(event.currentTarget);
-        // 起手点在左缘 → 往右划；在右缘 → 往左划。
-        if (point.clientX <= EDGE) {
-            swipe = { x: point.clientX, y: point.clientY, at: Date.now(), side: 'left' };
-        } else if (point.clientX >= width - EDGE) {
-            swipe = { x: point.clientX, y: point.clientY, at: Date.now(), side: 'right' };
-        } else {
-            swipe = null;
-        }
-    };
-    const onSwipeMove = (event) => {
-        if (!swipe) return;
-        const point = event.touches && event.touches[0];
-        if (!point) return;
-        const dx = point.clientX - swipe.x;
-        const dy = Math.abs(point.clientY - swipe.y);
-        const elapsed = Date.now() - swipe.at;
-        const inward = swipe.side === 'left' ? dx > 64 : dx < -64;
-        if (inward && dy < 70 && elapsed < 900) {
-            swipe = null;
-            close();
-        } else if (dy > 90 || elapsed > 900 || (swipe.side === 'left' ? dx < -30 : dx > 30)) {
-            swipe = null;
-        }
-    };
-    const onSwipeEnd = () => { swipe = null; };
-    if (!background) {
-        wrap.addEventListener('touchstart', onSwipeStart, { passive: true });
-        wrap.addEventListener('touchmove', onSwipeMove, { passive: true });
-        wrap.addEventListener('touchend', onSwipeEnd, { passive: true });
-        wrap.addEventListener('touchcancel', onSwipeEnd, { passive: true });
-        disposers.push(() => {
-            wrap.removeEventListener('touchstart', onSwipeStart);
-            wrap.removeEventListener('touchmove', onSwipeMove);
-            wrap.removeEventListener('touchend', onSwipeEnd);
-            wrap.removeEventListener('touchcancel', onSwipeEnd);
-        });
-    }
+    /* ---- 关闭：Esc / 左右缘滑动 ---- */
+    // 编辑台是 sandbox="allow-scripts" 的 iframe：页面里的键盘与触摸事件都到不了外层，
+    // 由 jizura/editor-host.js 转成 postMessage 指令（escape / swipe），这里统一关台。
+    // 不再往宿主 history 里压记录，免得和宿主自己的路由抢返回键。
 
     const playback = folium.playback.getState();
     let songKeys = resolveSongKeys(playback.song);
@@ -253,27 +188,20 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
         let tries = 0;
         const attempt = () => {
             if (closed || autoState === 'done') return;
-            let doc = null;
-            try { doc = frame.contentDocument; } catch { doc = null; }
-            const button = doc && doc.getElementById('btnOmakaseBig');
-            if (button && !button.disabled) {
-                try {
-                    button.click();
-                    autoState = 'running';
-                    autoClickedAt = Date.now();
-                    window.__kineticAuto = { clickAt: autoClickedAt, snaps: 0, lastSnapAt: 0, snapBytes: 0, settleMs };
-                    autoWatchdogs.push(window.setTimeout(() => finishAuto(false, 'timeout'), 26000));
+            if (!ready) {
+                // 页面还在载入引擎：最多等 12 秒。
+                if (Date.now() - startedAt > 12000 || ++tries > 200) {
+                    finishAuto(false, 'not-ready');
                     return;
-                } catch (error) {
-                    console.warn('[kinetic] 后台点击一键生成失败', error);
                 }
-            }
-            // 页面还在载入引擎 / 按钮暂时禁用：最多等 12 秒。
-            if (Date.now() - startedAt > 12000 || ++tries > 200) {
-                finishAuto(false, 'not-ready');
+                window.setTimeout(attempt, 60);
                 return;
             }
-            window.setTimeout(attempt, 60);
+            post({ type: 'auto' });
+            autoState = 'running';
+            autoClickedAt = Date.now();
+            window.__kineticAuto = { clickAt: autoClickedAt, snaps: 0, lastSnapAt: 0, snapBytes: 0, settleMs };
+            autoWatchdogs.push(window.setTimeout(() => finishAuto(false, 'timeout'), 26000));
         };
         // 刚注入完的页面要一点时间把工程落到界面上，否则一键生成读的是空工程；
         // 页面早就注好了（预热复用）就几乎不用等。
@@ -339,8 +267,13 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
             return;
         }
 
-        if (data.type === 'close') {
+        if (data.type === 'close' || data.type === 'escape' || data.type === 'swipe') {
             close();
+            return;
+        }
+
+        if (data.type === 'auto-miss') {
+            finishAuto(false, 'not-ready');
             return;
         }
 
@@ -416,64 +349,11 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
         close();
     };
 
-    /* ---- 关闭：Esc（外层 + 页面内双挂） ---- */
-    let innerCleanup = null;
-    let boundDoc = null;
-    const bindInnerEsc = () => {
-        try {
-            const innerWindow = frame.contentWindow;
-            const innerDoc = frame.contentDocument;
-            if (!innerWindow || !innerDoc) return false;
-            // 同一个 document 已经挂过就不再重挂；srcdoc 载入会换掉 document，这里靠比对照出来。
-            if (boundDoc === innerDoc && innerCleanup) return true;
-            innerCleanup?.();
-            innerCleanup = null;
-            // 捕获阶段挂 window 与 document：页面自己的快捷键、输入框都拦不掉这一下。
-            innerWindow.addEventListener('keydown', onKeydown, true);
-            innerWindow.addEventListener('keyup', onKeydown, true);
-            innerDoc.addEventListener('keydown', onKeydown, true);
-            innerDoc.addEventListener('keyup', onKeydown, true);
-            // 左缘滑动：iframe 铺满浮层，触摸事件全落在页面里，外层收不到，得挂到页面上。
-            innerDoc.addEventListener('touchstart', onSwipeStart, { passive: true, capture: true });
-            innerDoc.addEventListener('touchmove', onSwipeMove, { passive: true, capture: true });
-            innerDoc.addEventListener('touchend', onSwipeEnd, { passive: true, capture: true });
-            innerDoc.addEventListener('touchcancel', onSwipeEnd, { passive: true, capture: true });
-            innerCleanup = () => {
-                try {
-                    innerWindow.removeEventListener('keydown', onKeydown, true);
-                    innerWindow.removeEventListener('keyup', onKeydown, true);
-                    innerDoc.removeEventListener('keydown', onKeydown, true);
-                    innerDoc.removeEventListener('keyup', onKeydown, true);
-                    innerDoc.removeEventListener('touchstart', onSwipeStart, { capture: true });
-                    innerDoc.removeEventListener('touchmove', onSwipeMove, { capture: true });
-                    innerDoc.removeEventListener('touchend', onSwipeEnd, { capture: true });
-                    innerDoc.removeEventListener('touchcancel', onSwipeEnd, { capture: true });
-                } catch { /* 页面已经拆掉，忽略 */ }
-            };
-            boundDoc = innerDoc;
-            return true;
-        } catch {
-            return false;
-        }
-    };
-
+    /* ---- 关闭：Esc（外层窗口中按 Esc） ---- */
+    // iframe 里按 Esc 由 editor-host 转 'escape' 消息回来；这里只管焦点在外层的情况。
     if (!background) {
         window.addEventListener('keydown', onKeydown, true);
         window.addEventListener('keyup', onKeydown, true);
-        // 初始的 about:blank 会被 srcdoc 顶掉，所以 load 时再重挂一遍，挂到真正的页面 document 上。
-        frame.addEventListener('load', () => {
-            boundDoc = null;
-            innerCleanup?.();
-            innerCleanup = null;
-            bindInnerEsc();
-        });
-        bindInnerEsc();
-        // 兜底：页面自己重建 document 时 250ms 内重挂，覆盖打开/一键生成后的焦点切换。
-        const bindTimer = window.setInterval(() => { bindInnerEsc(); }, 250);
-        disposers.push(() => {
-            window.clearInterval(bindTimer);
-            innerCleanup?.();
-        });
     }
 
     disposers.push(destroy);

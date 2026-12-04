@@ -191,6 +191,21 @@
         const data = event.data;
         if (!data || data.source !== 'folia-kinetic') return;
         const J = getJ();
+        if (data.type === 'auto') {
+            // 外层点「一键生成」：按钮就在这一页里，自己点，点不到就回执让它别干等。
+            const button = document.getElementById('btnOmakaseBig');
+            if (!button || button.disabled) {
+                post({ type: 'auto-miss' });
+                return;
+            }
+            try {
+                button.click();
+            } catch (error) {
+                console.warn('[kinetic-editor] 一键生成点击失败', error);
+                post({ type: 'auto-miss' });
+            }
+            return;
+        }
         if (data.type === 'inject') {
             state.songKey = data.songKey ?? null;
             state.lrc = String(data.lrc || '');
@@ -233,6 +248,54 @@
             console.warn('[kinetic-editor] 响应外层指令失败', data.type, error);
         }
     });
+
+    /* ---------- Esc / 左右缘滑动：转成消息让外层关台 ---------- */
+
+    // 页面装在 sandbox="allow-scripts" 的 iframe 里，键盘与触摸都出不了这层；
+    // 外层不再碰本页的 document，所以这两个手势在这里识别、postMessage 出去。
+    const isEsc = (event) => event.key === 'Escape' || event.key === 'Esc' || event.code === 'Escape' || event.keyCode === 27;
+    window.addEventListener('keydown', (event) => {
+        if (!isEsc(event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        post({ type: 'escape' });
+    }, true);
+
+    const EDGE = 28;
+    let swipe = null;
+    const onSwipeStart = (event) => {
+        const point = event.touches && event.touches[0];
+        if (!point) return;
+        const width = document.documentElement.clientWidth || window.innerWidth;
+        // 起手点在左缘 → 往右划；在右缘 → 往左划。
+        if (point.clientX <= EDGE) {
+            swipe = { x: point.clientX, y: point.clientY, at: Date.now(), side: 'left' };
+        } else if (point.clientX >= width - EDGE) {
+            swipe = { x: point.clientX, y: point.clientY, at: Date.now(), side: 'right' };
+        } else {
+            swipe = null;
+        }
+    };
+    const onSwipeMove = (event) => {
+        if (!swipe) return;
+        const point = event.touches && event.touches[0];
+        if (!point) return;
+        const dx = point.clientX - swipe.x;
+        const dy = Math.abs(point.clientY - swipe.y);
+        const elapsed = Date.now() - swipe.at;
+        const inward = swipe.side === 'left' ? dx > 64 : dx < -64;
+        if (inward && dy < 70 && elapsed < 900) {
+            swipe = null;
+            post({ type: 'swipe' });
+        } else if (dy > 90 || elapsed > 900 || (swipe.side === 'left' ? dx < -30 : dx > 30)) {
+            swipe = null;
+        }
+    };
+    const onSwipeEnd = () => { swipe = null; };
+    document.addEventListener('touchstart', onSwipeStart, { passive: true, capture: true });
+    document.addEventListener('touchmove', onSwipeMove, { passive: true, capture: true });
+    document.addEventListener('touchend', onSwipeEnd, { passive: true, capture: true });
+    document.addEventListener('touchcancel', onSwipeEnd, { passive: true, capture: true });
 
     /* ---------- 起来 ---------- */
 

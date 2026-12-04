@@ -10,6 +10,7 @@
 // 所以页面本体由 promptPage.mjs 带进来塞 srcdoc，<base> 负责让 ./stage.js 找得到。
 
 import { stageHtml } from './promptPage.mjs';
+import { clearFont, loadFont, pickFont, readFontMeta } from './fontFile.mjs';
 
 /** 页内相对资源的落点：模组自己目录下的 stage/。 */
 const STAGE_BASE = new URL('./stage/', import.meta.url).href;
@@ -31,11 +32,51 @@ const FONT_CSS = `<style>
 @font-face{font-family:'${FOLIA_SERIF_FAMILY}';font-style:normal;font-weight:700;font-display:swap;src:url('${SERIF_CDN}500-normal.woff2') format('woff2');}
 </style>`;
 
+/** 舞台页里的字体接收器：字节直接建 FontFace，成功后回执。 */
+const FONT_JS = `<script>
+window.addEventListener('message', function (event) {
+    var data = event.data || {};
+    if (data.source !== 'folia-prompt' || data.type !== 'font' || !data.buffer) return;
+    try {
+        var face = new FontFace(data.family, data.buffer);
+        document.fonts.add(face);
+        face.load().then(function () {
+            parent.postMessage({ source: 'jizura-prompt-stage', type: 'font-ready', family: data.family }, '*');
+        }).catch(function () {
+            parent.postMessage({ source: 'jizura-prompt-stage', type: 'font-fail', family: data.family }, '*');
+        });
+    } catch (error) {
+        parent.postMessage({ source: 'jizura-prompt-stage', type: 'font-fail', family: data.family }, '*');
+    }
+});
+</script>`;
+
 /** srcdoc 没有自己的地址，相对路径只能靠 <base> 指路。 */
 const withBase = (html) => {
-    const tag = `<base href="${STAGE_BASE}">${FONT_CSS}`;
+    const tag = `<base href="${STAGE_BASE}">${FONT_CSS}${FONT_JS}`;
     if (/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, (match) => match + tag);
     return tag + html;
+};
+
+/**
+ * 沙箱页（allow-scripts，没有 allow-same-origin）是不透明源，
+ * 从 folia-mod:// 取外部脚本会被当成跨源拦掉。舞台脚本由这边读回来内联。
+ */
+const STAGE_TAG = '<script src="./stage.js"></script>';
+let stageScriptPromise = null;
+const loadStageScript = () => {
+    stageScriptPromise ??= fetch(new URL('./stage/stage.js', import.meta.url))
+        .then((res) => {
+            if (!res.ok) throw new Error('stage-fetch-' + res.status);
+            return res.text();
+        })
+        .then((code) => code.replace(/<\/script/gi, '<\\/script'));
+    return stageScriptPromise;
+};
+
+const withInlineStage = (html, code) => {
+    const inlined = html.includes(STAGE_TAG) ? html.replace(STAGE_TAG, `<script>${code}</script>`) : html;
+    return withBase(inlined);
 };
 
 /** 通用族名注册不进 Pixi，得跳过。 */
@@ -58,35 +99,20 @@ const pickConcrete = (stack) => String(stack || '')
     .filter(Boolean)
     .find((name) => !GENERIC_FONTS.has(name.toLowerCase())) || '';
 
-/** 主题里的族名和库里那份上传字体是不是同一个（族名 / 标签 / 文件名三种写法都认）。 */
-const matchesUploaded = (raw, uploaded) => {
-    if (!raw || !uploaded) return false;
-    const wanted = raw.trim().toLowerCase();
-    const label = String(uploaded.label || '').trim().toLowerCase();
-    const fileName = String(uploaded.name || '').trim().toLowerCase().replace(/\.[^.]+$/, '');
-    return wanted === String(uploaded.family || '').toLowerCase()
-        || (Boolean(label) && wanted === label)
-        || (Boolean(fileName) && wanted === fileName);
-};
-
 /**
  * 这一份主题最终该用哪个字体族名。
  *
- * - 上传字体：主题可能给 FoliaUploadedLyricsFont_xxx，也可能给用户看到的字体名；
- *   只要认得出来（或这个族名在宿主里根本不可用），就换成库里那份的族名，字节随后塞进舞台；
+ * - 用户在模组设置里自己选了字体文件：直接用那一份（字节另补进舞台）；
+ * - 主题指向 Folia 的「上传字体」：那是宿主私有存储里的东西，模组不再去读，按没选处理；
  * - 衬线：主题栈里第一个真字体名（獅尾四季春/思源宋体/宋体…）手机上都没有，换成 Folia 自带的那份；
  * - 其余（黑体/等宽/自定义系统字体）：原样用，黑体在安卓上有 Noto Sans CJK 兜着。
  */
-const fontFamilyFor = (folium, theme, uploaded) => {
+const fontFamilyFor = (folium, theme, ownFont) => {
+    if (ownFont?.family) return ownFont.family;
     if (!theme) return '';
     const raw = String(theme.fontFamily || '').trim();
     if (raw) {
-        if (uploaded && (
-            raw.toLowerCase().startsWith('foliauploadedlyricsfont')
-            || matchesUploaded(raw, uploaded)
-        )) {
-            return uploaded.family;
-        }
+        if (raw.toLowerCase().startsWith('foliauploadedlyricsfont')) return '';
         if (theme.fontStyle === 'serif' || SERIF_NAMES.has(raw.toLowerCase())) return FOLIA_SERIF_FAMILY;
         return raw;
     }
@@ -102,137 +128,27 @@ const fontFamilyFor = (folium, theme, uploaded) => {
 };
 
 /** 字体栈前面补上最终选定的族名，让舞台的第一顺位一定是它。 */
-const effectiveTheme = (folium, theme, uploaded) => {
+const effectiveTheme = (folium, theme, ownFont) => {
     if (!theme) return theme;
-    const family = fontFamilyFor(folium, theme, uploaded);
+    const family = fontFamilyFor(folium, theme, ownFont);
     if (!family) return theme;
     const rest = (theme.fontFamilyStack || []).filter((name) => name && name !== family);
     return { ...theme, fontFamily: family, fontFamilyStack: [family, ...rest] };
 };
 
-const FONT_CACHE_KEY = 'lyrics_uploaded_font';
-const FONT_DB_HINT = 'KineticPlayerDB';
-const FONT_STORE_HINTS = ['api_cache', 'user_cache', 'metadata_cache', 'media_cache', 'session'];
-
-/** 缓存记录 → 舞台能用的 data URL。 */
-const fontRecordToPayload = (record) => new Promise((resolve) => {
-    if (!record || !record.family || !(record.blob instanceof Blob)) {
-        resolve(null);
-        return;
-    }
-    const reader = new FileReader();
-    reader.onerror = () => resolve(null);
-    reader.onload = () => resolve({
-        family: String(record.family),
-        label: String(record.label || ''),
-        name: String(record.name || ''),
-        dataUrl: String(reader.result || ''),
-        format: record.name?.toLowerCase().endsWith('.ttf') ? 'truetype'
-            : record.name?.toLowerCase().endsWith('.otf') ? 'opentype' : 'woff2',
-    });
-    reader.readAsDataURL(record.blob);
-});
-
-/** 在一个库里按缓存键找上传字体；store 名字按常见顺序试，不认识的也试一遍。 */
-const readFontFromDb = (name) => new Promise((resolve) => {
-    let request;
+/** 把自选字体字节转给舞台页（ArrayBuffer 可转移，不做 base64）；页面自己建 FontFace。 */
+const injectFont = (frame, font) => {
+    if (!font?.buffer) return false;
     try {
-        request = indexedDB.open(name);
-    } catch {
-        resolve(null);
-        return;
-    }
-    request.onerror = () => resolve(null);
-    request.onupgradeneeded = () => {
-        try { request.transaction?.abort(); } catch { /* 忽略 */ }
-        resolve(null);
-    };
-    request.onsuccess = () => {
-        const db = request.result;
-        let settled = false;
-        const done = (value) => {
-            if (settled) return;
-            settled = true;
-            try { db.close(); } catch { /* 忽略 */ }
-            resolve(value);
-        };
-        const rank = (store) => {
-            const index = FONT_STORE_HINTS.indexOf(store);
-            return index < 0 ? FONT_STORE_HINTS.length + 1 : index;
-        };
-        const stores = [...db.objectStoreNames].sort((a, b) => rank(a) - rank(b));
-        const step = (index) => {
-            if (index >= stores.length) { done(null); return; }
-            try {
-                const tx = db.transaction(stores[index], 'readonly');
-                const get = tx.objectStore(stores[index]).get(FONT_CACHE_KEY);
-                get.onerror = () => step(index + 1);
-                get.onsuccess = () => {
-                    const entry = get.result;
-                    const record = entry && (entry.data || entry);
-                    if (!record || !record.blob) { step(index + 1); return; }
-                    fontRecordToPayload(record).then((payload) => {
-                        if (payload) done(payload);
-                        else step(index + 1);
-                    }).catch(() => step(index + 1));
-                };
-            } catch {
-                step(index + 1);
-            }
-        };
-        step(0);
-    };
-});
-
-/**
- * 从 Folia 的缓存库读用户上传的字体。
- *
- * 上传字体以 Blob 存在 IndexedDB 的 'lyrics_uploaded_font' 里（services/customLyricsFont.ts），
- * 库里默认落 api_cache。手机上库名/表名若有偏差，就把所有库都按同一个键试一遍。
- */
-const readUploadedFont = async () => {
-    const names = [FONT_DB_HINT];
-    try {
-        const listed = await indexedDB.databases?.();
-        for (const info of listed || []) {
-            if (info?.name && !names.includes(info.name)) names.push(info.name);
-        }
-    } catch {
-        /* 浏览器不给枚举也没关系：只试已知库名 */
-    }
-    for (const name of names) {
-        const found = await readFontFromDb(name);
-        if (found) {
-            console.log('[prompt] 读到上传字体', { db: name, family: found.family, label: found.label });
-            return found;
-        }
-    }
-    return null;
-};
-
-/** 把上传字体挂进舞台文档（srcdoc 与宿主同源，document 直接可写）。 */
-const injectUploadedFont = async (frame, uploaded) => {
-    if (!uploaded?.dataUrl) return false;
-    // 字体是在 iframe 加载前读到的：等文档建好再挂，否则 head 还不存在。
-    if (!frame.contentDocument?.head) {
-        await new Promise((resolve) => {
-            frame.addEventListener('load', resolve, { once: true });
-            window.setTimeout(resolve, 3000);
-        });
-    }
-    const doc = frame.contentDocument;
-    if (!doc?.head) return false;
-    const id = `mod-font-${uploaded.family.replace(/[^\w]/g, '_')}`;
-    if (!doc.getElementById(id)) {
-        const style = doc.createElement('style');
-        style.id = id;
-        style.textContent = `@font-face{font-family:'${uploaded.family}';font-style:normal;font-weight:400 700;font-display:swap;src:url('${uploaded.dataUrl}') format('${uploaded.format}');}`;
-        doc.head.appendChild(style);
-    }
-    try {
-        await doc.fonts?.load?.(`700 40px "${uploaded.family}"`);
+        // 舞台 iframe 是 sandbox="allow-scripts"，这里不能再摸它的 document，只能走消息。
+        frame.contentWindow?.postMessage(
+            { source: STAGE_SOURCE, type: 'font', family: font.family, buffer: font.buffer },
+            '*',
+            [font.buffer],
+        );
         return true;
-    } catch {
+    } catch (error) {
+        console.warn('[prompt] 字体字节转发失败', error);
         return false;
     }
 };
@@ -277,30 +193,65 @@ const themePayload = (theme) => (theme ? {
 } : null);
 
 /**
+ * 当前这一份舞台的桥（样式设置面板里要它来把刚选好的字体补进舞台）。
+ * 样式没挂载时（不在播放页）是 null。
+ */
+let stageBridge = null;
+
+/**
  * @param {import('../folia').FoliumClientApi} folium
  * @param {HTMLElement} container
  * @param {import('../folia').FoliumStageContext} ctx
  */
-const mountPrompt = (folium, container, ctx) => {
+const mountPrompt = async (folium, container, ctx) => {
     const wrap = document.createElement('div');
     wrap.style.cssText = 'position:absolute;inset:0;overflow:hidden;';
     container.appendChild(wrap);
+
+    // 舞台脚本先读回来，再一次性塞进 srcdoc：沙箱页拿不到外部脚本。
+    let stageCode = '';
+    try {
+        stageCode = await loadStageScript();
+    } catch (error) {
+        console.warn('[prompt] 舞台脚本读取失败', error);
+    }
 
     const frame = document.createElement('iframe');
     frame.title = '提示词';
     // 画面不吃点击：播放页的按钮得能按到。
     frame.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;border:0;pointer-events:none;background:transparent;';
-    frame.srcdoc = withBase(stageHtml);
+    // 纯渲染页：拿不到宿主 origin、读不到宿主存储；字体与歌词全走 postMessage。
+    frame.setAttribute('sandbox', 'allow-scripts');
+    frame.srcdoc = stageCode ? withInlineStage(stageHtml, stageCode) : withBase(stageHtml);
     wrap.appendChild(frame);
 
     const disposers = [];
     let ready = false;
     let lastPush = 0;
-    /** 用户上传的字体（IndexedDB 里捞出来的），读到后舞台里再挂一份。 */
-    let uploadedFont = null;
+    /** 用户在模组设置里自己选的字体（授权还原后拿到的字节），读到后转到舞台里注册。 */
+    let ownFont = null;
+    /** 舞台还没起来时先记着，boot 之后再发。 */
+    let pendingFont = null;
 
     const post = (message) => {
         frame.contentWindow?.postMessage({ source: STAGE_SOURCE, ...message }, '*');
+    };
+
+    /** 把字体字节送进舞台；没就绪就挂起，等 boot。 */
+    const sendFont = (font) => {
+        if (!font?.buffer) return;
+        if (!ready) {
+            pendingFont = font;
+            return;
+        }
+        injectFont(frame, font);
+    };
+
+    /** 舞台就绪后把挂起的字体补发一次。 */
+    const flushFont = () => {
+        const font = pendingFont;
+        pendingFont = null;
+        if (font) injectFont(frame, font);
     };
 
     const sendSong = () => {
@@ -308,7 +259,7 @@ const mountPrompt = (folium, container, ctx) => {
         post({
             type: 'song',
             lines: ctx.lines.map(plainLine),
-            theme: themePayload(effectiveTheme(folium, ctx.getTheme(), uploadedFont)),
+            theme: themePayload(effectiveTheme(folium, ctx.getTheme(), ownFont)),
             seed: ctx.seed ?? 'prompt',
             // 宿主的「歌词字号」系数不在舞台上下文里，这里按 1 走（页面自身按屏宽分档）。
             fontScale: 1,
@@ -334,7 +285,21 @@ const mountPrompt = (folium, container, ctx) => {
         if (!data || data.source !== STAGE_READY) return;
         if (data.type === 'boot') {
             ready = true;
+            if (pendingFont) {
+                flushFont();
+                sendSong();
+            } else {
+                sendSong();
+            }
+            return;
+        }
+        if (data.type === 'font-ready') {
+            // 字体真可用了：按新字形重排一次。
             sendSong();
+            return;
+        }
+        if (data.type === 'font-fail') {
+            console.warn('[prompt] 舞台字体注册失败：', data.family);
             return;
         }
         if (data.type === 'error') {
@@ -349,6 +314,7 @@ const mountPrompt = (folium, container, ctx) => {
         window.setTimeout(() => {
             if (!ready) {
                 ready = true;
+                if (pendingFont) flushFont();
                 sendSong();
             }
         }, 400);
@@ -366,34 +332,39 @@ const mountPrompt = (folium, container, ctx) => {
     ].join('~') : '');
     let lastFontSignature = fontSignature(ctx.getTheme());
 
+    /** 读一次自选字体并转到舞台；换字体、刚选完都走这里。 */
+    const ensureFont = () => loadFont(folium).then((font) => {
+        ownFont = font || null;
+        if (ownFont) sendFont(ownFont);
+        return ownFont;
+    }).catch((error) => {
+        console.warn('[prompt] 读取自选字体失败', error);
+        return ownFont;
+    });
+
     ctx.onChange(() => {
         applyDisplay();
         const next = fontSignature(ctx.getTheme());
         if (next !== lastFontSignature) {
             lastFontSignature = next;
-            // 字体刚换过：可能刚上传，重新读一次库再挂进舞台，最后才重推整份。
-            readUploadedFont().then(async (font) => {
-                if (font) {
-                    uploadedFont = font;
-                    await injectUploadedFont(frame, font);
-                }
-                sendSong();
-            }).catch((error) => {
-                console.warn('[prompt] 换字体后读取失败', error);
-                sendSong();
-            });
+            // 主题字体变了：把字节补齐再重推整份（这次拿的是真字形）。
+            ensureFont().then(() => sendSong());
         }
     });
 
-    // 上传字体：字节读出来，挂进舞台文档，再重推一次整份（这次拿的是真字形）。
-    readUploadedFont().then(async (font) => {
-        if (!font) return;
-        uploadedFont = font;
-        await injectUploadedFont(frame, font);
-        if (ready) sendSong();
-    }).catch((error) => {
-        console.warn('[prompt] 读取上传字体失败', error);
-    });
+    // 启动时若已选过字体文件：先把字节挂进舞台，再推整份。
+    ensureFont().then(() => { if (ready) sendSong(); });
+
+    // 设置面板里刚换完字体：舞台那边补 @font-face，然后重推。
+    const bridge = {
+        setFont: (font) => {
+            ownFont = font || null;
+            sendFont(ownFont);
+            // 字体真注册好之后会回 font-ready，那边再重推一次；这里先按新族名推一版。
+            sendSong();
+        },
+    };
+    stageBridge = bridge;
 
     // 歌词换了（同一首歌重新解析、加翻译）：重推一次整份。
     const reload = () => sendSong();
@@ -404,17 +375,134 @@ const mountPrompt = (folium, container, ctx) => {
 
     return () => {
         disposers.forEach((fn) => { try { fn(); } catch { /* 忽略 */ } });
+        if (stageBridge === bridge) stageBridge = null;
         wrap.remove();
     };
 };
 
 /** @param {import('../folia').FoliumClientApi} folium */
 export default function activate(folium) {
+    // 设置面板：宿主本来在这里渲染一排设置项；这里只放「歌词字体」这一段。
+    // settingsPanel 只替换渲染，schema 仍要宿主校验，所以留一个不参与交互的字段占位。
+    const settingsPanel = (container) => {
+        const box = document.createElement('div');
+        box.style.cssText = 'display:flex;flex-direction:column;gap:8px;padding:2px 0;';
+
+        const head = document.createElement('div');
+        head.style.cssText = 'display:flex;align-items:baseline;justify-content:space-between;gap:8px;';
+        const title = document.createElement('span');
+        title.textContent = '歌词字体';
+        title.style.cssText = 'font-weight:600;font-size:13px;line-height:1.4;';
+        const status = document.createElement('span');
+        status.style.cssText = 'font-size:11px;line-height:1.5;opacity:.55;'
+            + 'max-width:65%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+        head.appendChild(title);
+        head.appendChild(status);
+
+        const hint = document.createElement('p');
+        hint.textContent = '选一份本机字体文件（ttf / otf / woff2）。不选就跟随主题字体。';
+        hint.style.cssText = 'margin:0;font-size:11px;line-height:1.6;opacity:.45;';
+
+        const smallButton = (label) => {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.textContent = label;
+            button.style.cssText = [
+                'padding:5px 10px',
+                'border-radius:8px',
+                'border:1px solid color-mix(in srgb, currentColor 20%, transparent)',
+                'background:transparent',
+                'color:inherit',
+                'font:inherit',
+                'font-size:12px',
+                'line-height:1.5',
+                'cursor:pointer',
+            ].join(';');
+            return button;
+        };
+
+        const actions = document.createElement('div');
+        actions.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;';
+        const pickBtn = smallButton('选择字体文件');
+        const clearBtn = smallButton('清除');
+        actions.appendChild(pickBtn);
+        actions.appendChild(clearBtn);
+
+        let busy = false;
+        const refresh = () => {
+            readFontMeta(folium).then((meta) => {
+                const name = String(meta?.name || '');
+                status.textContent = name || '未选择 · 跟随主题字体';
+                clearBtn.style.display = name ? '' : 'none';
+            }).catch(() => {
+                status.textContent = '未选择 · 跟随主题字体';
+                clearBtn.style.display = 'none';
+            });
+        };
+        refresh();
+
+        pickBtn.addEventListener('click', () => {
+            if (busy) return;
+            busy = true;
+            pickBtn.disabled = true;
+            pickFont(folium).then((font) => {
+                if (!font) return;
+                // 舞台已挂载就当场换；没挂载的话下次进播放页 ensureFont 会自己读这份。
+                if (stageBridge?.setFont) stageBridge.setFont(font);
+                try { folium.ui?.toast?.('歌词字体已换', { type: 'success' }); } catch { /* 老宿主没有 toast */ }
+            }).catch((error) => {
+                console.warn('[prompt] 选字体失败', error);
+                const reason = error?.message === 'font-unsupported'
+                    ? '只认 ttf / otf / woff / woff2，ttc 字体集读不了'
+                    : error?.message === 'font-too-large' ? '字体文件超过 24 MB' : '这个字体读不出来';
+                try { folium.ui?.toast?.(reason, { type: 'error' }); } catch { /* 忽略 */ }
+            }).finally(() => {
+                busy = false;
+                pickBtn.disabled = false;
+                refresh();
+            });
+        });
+
+        clearBtn.addEventListener('click', () => {
+            if (busy) return;
+            busy = true;
+            clearBtn.disabled = true;
+            clearFont(folium).then(() => {
+                if (stageBridge?.setFont) stageBridge.setFont(null);
+            }).catch((error) => {
+                console.warn('[prompt] 清除字体失败', error);
+            }).finally(() => {
+                busy = false;
+                clearBtn.disabled = false;
+                refresh();
+            });
+        });
+
+        box.appendChild(head);
+        box.appendChild(hint);
+        box.appendChild(actions);
+        container.appendChild(box);
+        return () => box.remove();
+    };
+
     folium.registries.visualizers.register({
         id: 'prompt',
         label: { 'zh-CN': '提示词', en: 'Prompt' },
         order: 54,
         mount: (container, ctx) => mountPrompt(folium, container, ctx),
-        settings: [],
+        settings: [
+            {
+                key: 'fontHint',
+                type: 'text',
+                label: { 'zh-CN': '歌词字体', en: 'Lyric font' },
+                description: {
+                    'zh-CN': '占位字段：「歌词字体」这一段由 settingsPanel 自己画。',
+                    en: 'Placeholder: the font row is drawn by settingsPanel.',
+                },
+                defaultValue: '',
+            },
+        ],
+        settingsPanel,
     });
 }
+
