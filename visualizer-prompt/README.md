@@ -14,6 +14,7 @@
 
 ## 更新记录
 
+- 1.0.10：修切到「提示词」时卡顿和长时间空白。舞台脚本（约 900 KB）原来每次切样式都重新读一遍、再拼进 `srcdoc`，手机上要好几秒；现在模组激活时空闲预热、只拼一次并复用，挂载时直接赋值。页面起来之前放一行占位字，不再是一片空屏。
 - 1.0.9：按模组市场的审查意见整改，只碰公开 API。歌词字体改成「用户自己选文件」：删掉按 `lyrics_uploaded_font` 去 `KineticPlayerDB` 扫库取字节的路径（打开宿主私有库、枚举同源 IndexedDB），改为 `folium.ui.pickFile` 选本机字体 + `folium.storage` 记授权；舞台 iframe 加 `sandbox="allow-scripts"`，不再写它的 document，字体字节用 `ArrayBuffer` postMessage 过去、页面里 `new FontFace` 注册，注册完回执再重推整份。样式设置面板新增「歌词字体」区（文件名状态、选择、清除）。
 
 - 1.0.5：修「歌词字体选上传的自定义字体后画面不生效」。舞台是独立 iframe 文档，宿主的 `@font-face`（含上传字体）它看不到，只传族名必然回落到默认字。现在按 `lyrics_uploaded_font` 从 Folia 缓存库取字体字节（先试 `KineticPlayerDB/api_cache`，读不到再扫全部库与表），转成 data URL 在舞台里补一张 `@font-face`，`document.fonts.load` 完成后再推整份；主题字体变化时重新读一次库（原来只在挂载时读，先选字体后上传读不到）。Folia 0.8.x 实机验证：上传字体按原字形渲染。

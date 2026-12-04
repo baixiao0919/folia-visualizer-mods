@@ -79,6 +79,26 @@ const withInlineStage = (html, code) => {
     return withBase(inlined);
 };
 
+/**
+ * 切样式时重复「读 900 KB 脚本 + 拼串」在手机上要好几秒，画面一直空着。
+ * 这里只做一次，之后每次挂载直接复用同一份字符串。
+ */
+let preparedHtml = null;
+let preparePromise = null;
+const prepareStageHtml = () => {
+    preparePromise ??= loadStageScript()
+        .then((code) => {
+            preparedHtml = withInlineStage(stageHtml, code);
+            return preparedHtml;
+        })
+        .catch((error) => {
+            console.warn('[prompt] 舞台脚本读取失败', error);
+            preparedHtml = withBase(stageHtml);
+            return preparedHtml;
+        });
+    return preparePromise;
+};
+
 /** 通用族名注册不进 Pixi，得跳过。 */
 const GENERIC_FONTS = new Set([
     'serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui',
@@ -208,13 +228,12 @@ const mountPrompt = async (folium, container, ctx) => {
     wrap.style.cssText = 'position:absolute;inset:0;overflow:hidden;';
     container.appendChild(wrap);
 
-    // 舞台脚本先读回来，再一次性塞进 srcdoc：沙箱页拿不到外部脚本。
-    let stageCode = '';
-    try {
-        stageCode = await loadStageScript();
-    } catch (error) {
-        console.warn('[prompt] 舞台脚本读取失败', error);
-    }
+    // 拼串与 Pixi 启动都要时间，先给一行占位，别整块空着。
+    const placeholder = document.createElement('div');
+    placeholder.textContent = '提示词';
+    placeholder.style.cssText = 'position:absolute;inset:0;display:flex;align-items:center;justify-content:center;'
+        + 'font:12px/1.6 system-ui,sans-serif;letter-spacing:.32em;opacity:.3;pointer-events:none;';
+    wrap.appendChild(placeholder);
 
     const frame = document.createElement('iframe');
     frame.title = '提示词';
@@ -222,7 +241,9 @@ const mountPrompt = async (folium, container, ctx) => {
     frame.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;border:0;pointer-events:none;background:transparent;';
     // 纯渲染页：拿不到宿主 origin、读不到宿主存储；字体与歌词全走 postMessage。
     frame.setAttribute('sandbox', 'allow-scripts');
-    frame.srcdoc = stageCode ? withInlineStage(stageHtml, stageCode) : withBase(stageHtml);
+    // 舞台脚本先读回来，再一次性塞进 srcdoc：沙箱页拿不到外部脚本。
+    frame.srcdoc = preparedHtml ?? await prepareStageHtml();
+    frame.addEventListener('load', () => placeholder.remove());
     wrap.appendChild(frame);
 
     const disposers = [];
@@ -382,6 +403,11 @@ const mountPrompt = async (folium, container, ctx) => {
 
 /** @param {import('../folia').FoliumClientApi} folium */
 export default function activate(folium) {
+    // 空闲时先把舞台脚本读回来拼好：切到本样式时就只剩一次页面加载。
+    const warm = () => { prepareStageHtml(); };
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(warm, { timeout: 4000 });
+    else window.setTimeout(warm, 1500);
+
     // 设置面板：宿主本来在这里渲染一排设置项；这里只放「歌词字体」这一段。
     // settingsPanel 只替换渲染，schema 仍要宿主校验，所以留一个不参与交互的字段占位。
     const settingsPanel = (container) => {
