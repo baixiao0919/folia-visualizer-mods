@@ -13,6 +13,48 @@ const MAX_ENTRIES = 24;
 
 /** 宿主 storage 句柄（activate 时注入）。 */
 let hostStorage = null;
+
+/** Folia Lite（安卓壳）没有 folium.storage，用同源 localStorage 顶一份；桌面端仍走宿主 storage。 */
+const LITE_LS_PREFIX = 'kinetic_lite:';
+export const isLiteHost = (folium) => /lite/i.test(String(folium?.host?.folia || ''));
+const liteKey = (key) => LITE_LS_PREFIX + String(key || '');
+const liteRead = (key) => {
+  try {
+    const raw = window.localStorage.getItem(liteKey(key));
+    return raw ? JSON.parse(raw) : null;
+  } catch { return null; }
+};
+const liteStorage = {
+  async get(key) {
+    // 旧版把整包工程放在 kinetic_projects（无前缀），迁移时原样读出来。
+    if (key === LEGACY_KEY) {
+      try {
+        const raw = window.localStorage.getItem(LEGACY_KEY);
+        return raw ? JSON.parse(raw) : null;
+      } catch { return null; }
+    }
+    return liteRead(key);
+  },
+  async set(key, value) {
+    window.localStorage.setItem(liteKey(key), JSON.stringify(value));
+  },
+  async delete(key) {
+    if (key === LEGACY_KEY) { window.localStorage.removeItem(LEGACY_KEY); return; }
+    window.localStorage.removeItem(liteKey(key));
+  },
+  async keys() {
+    const out = [];
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const name = window.localStorage.key(i);
+      if (name && name.startsWith(LITE_LS_PREFIX)) out.push(name.slice(LITE_LS_PREFIX.length));
+    }
+    return out;
+  },
+};
+export const resolveStorage = (folium) => {
+  if (isLiteHost(folium)) return liteStorage;
+  return folium?.storage || null;
+};
 /** 内存镜像：songKey -> { at, project }。 */
 let cache = {};
 /** 索引：songKey -> at（只用于启动时知道要读哪些键）。 */
@@ -154,7 +196,7 @@ const schedule = () => {
  */
 export const initProjectMemory = async (folium) => {
   if (hostStorage) return cache;
-  hostStorage = folium?.storage || null;
+  hostStorage = resolveStorage(folium);
   if (!hostStorage) return cache;
 
   let loadedIndex = {};

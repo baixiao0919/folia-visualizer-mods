@@ -13,7 +13,7 @@
 // 点开后是一层自建全屏浮层。原版单文件版 editor.html 同样走 srcdoc，
 // 打开时把当前歌词与已存工程注进去，改动经 BroadcastChannel 回到这里，再转给渲染页。
 
-import { initProjectMemory, readKineticProject, readKineticProjectMany } from './projectMemory.mjs';
+import { initProjectMemory, isLiteHost, readKineticProject, readKineticProjectMany } from './projectMemory.mjs';
 import { mountEditorOverlay } from './editorPage.mjs';
 import { renderHtml } from './renderPage.mjs';
 import { clearFont, loadFont, pickFont, readFontMeta } from './fontFile.mjs';
@@ -235,6 +235,223 @@ const setRunningChip = (chip, elapsedMs) => {
 const activeChips = new Set();
 
 /**
+ * Folia Lite（安卓壳）上没有 `progressButtons` 注册表，面板里的入口又埋在「更多设置」里，
+ * 要连点四五层才能到「一键生成」。这里只往宿主交给 `mount(container)` 的那个容器里放一枚
+ * 自己的浮动按钮——那是模组自己的画布，不是宿主 UI：不按文案找节点、不往宿主 head 塞样式、
+ * 不碰任何宿主组件。桌面端有 progressButtons，这里直接不挂，避免和播放条那枚重复。
+ *
+ * 单击：后台「一键生成」；长按 0.7s：打开操作台。生成中显示转圈，结束后按钮变对勾/感叹号，
+ * 旁边弹一条自己的小提示（Lite 的 ui.toast 是空桩，只能自己画）。
+ */
+const installStageChip = (folium, wrap, ctx) => {
+    // 有 progressButtons 的宿主（桌面正式版）已经有播放条那枚，这里一律不挂：
+    // 双端各走各的入口，永远只有一颗按钮。
+    const hasProgressRegistry = Boolean(folium?.registries?.progressButtons?.register);
+    if (!isLiteHost(folium) || hasProgressRegistry) return () => undefined;
+
+    const ICON = (size, body) => `<svg aria-hidden="true" viewBox="0 0 24 24" width="${size}" height="${size}" `
+        + `fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
+    const ICON_IDLE = ICON(21, '<path d="M11 4.2l1.35 3.85L16.2 9.4l-3.85 1.35L11 14.6l-1.35-3.85L5.8 9.4l3.85-1.35L11 4.2z"/>'
+        + '<path d="M17.6 13.6l.85 2.35 2.35.85-2.35.85-.85 2.35-.85-2.35-2.35-.85 2.35-.85.85-2.35z"/>');
+    const ICON_SPIN = ICON(19, '<path d="M12 4.2a7.8 7.8 0 1 1-5.52 2.28">'
+        + '<animateTransform attributeName="transform" type="rotate" from="0 12 12" to="360 12 12" dur="0.9s" repeatCount="indefinite"/></path>');
+    const ICON_OK = ICON(20, '<path d="M4.6 12.6l4.9 4.9L19.4 7.6"/>');
+    const ICON_FAIL = ICON(20, '<path d="M12 6.4v7.2"/><path d="M12 17.4v.2"/>');
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.dataset.chipState = 'idle';
+    btn.setAttribute('aria-label', '一键生成');
+    btn.style.cssText = [
+        'position:absolute', 'right:10px', 'bottom:84px',
+        'width:46px', 'height:46px', 'padding:0', 'border:0', 'border-radius:999px',
+        'display:flex', 'align-items:center', 'justify-content:center',
+        'background:rgba(18,18,20,.46)', 'color:#fff',
+        'backdrop-filter:blur(12px)', '-webkit-backdrop-filter:blur(12px)',
+        'box-shadow:0 6px 18px rgba(0,0,0,.26)',
+        'pointer-events:auto', 'opacity:.34', 'transform:scale(1)',
+        'transition:opacity .35s ease, transform .12s ease',
+        'touch-action:manipulation', '-webkit-tap-highlight-color:transparent', 'cursor:pointer',
+    ].join(';');
+    btn.innerHTML = ICON_IDLE;
+
+    const pill = document.createElement('div');
+    pill.style.cssText = [
+        'position:absolute', 'right:64px', 'bottom:96px',
+        'max-width:186px', 'padding:6px 11px', 'border-radius:999px',
+        'background:rgba(18,18,20,.74)', 'color:#fff',
+        'font:500 12px/1.35 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif',
+        'white-space:nowrap', 'overflow:hidden', 'text-overflow:ellipsis',
+        'opacity:0', 'transform:translateX(6px)',
+        'transition:opacity .2s ease, transform .2s ease',
+        'pointer-events:none',
+    ].join(';');
+
+    /** 空闲 2.6s 没碰就再淡下去，不长时间压着画面。 */
+    let dimTimer = null;
+    const idleOpacity = () => (btn.dataset.chipState === 'idle' ? '.34' : '1');
+
+    /*
+     * 宿主单击舞台会收起底部控制条。这枚按钮在我们自己的画布上，不会跟着走，
+     * 于是自己跟一遍：只听自己页面上的指针手势（document 级，不查宿主节点、不认文案），
+     * 点一下就跟着收、再点一下跟着回。底部那截留给迷你条和面板，不参与。
+     */
+    let chromeVisible = true;
+    const applyChrome = () => {
+        if (!chromeVisible) {
+            btn.style.opacity = '0';
+            btn.style.pointerEvents = 'none';
+            pill.style.opacity = '0';
+            return;
+        }
+        btn.style.pointerEvents = 'auto';
+        btn.style.opacity = idleOpacity();
+        if (pill.textContent && pill.dataset.show === '1') pill.style.opacity = '1';
+    };
+    const CHROME_BOTTOM = 130;
+
+    const armDim = () => {
+        window.clearTimeout(dimTimer);
+        dimTimer = window.setTimeout(() => {
+            if (!chromeVisible) return;
+            if (btn.dataset.chipState === 'idle') btn.style.opacity = '.34';
+            if (pill.textContent) { pill.style.opacity = '0'; pill.dataset.show = '0'; }
+        }, 2600);
+    };
+    const wake = () => {
+        if (!chromeVisible) { chromeVisible = true; }
+        applyChrome();
+        armDim();
+    };
+
+    let resetTimer = null;
+    const paint = (state, text) => {
+        btn.dataset.chipState = state;
+        btn.innerHTML = state === 'running' ? ICON_SPIN
+            : state === 'ok' ? ICON_OK
+                : state === 'fail' ? ICON_FAIL
+                    : ICON_IDLE;
+        btn.style.opacity = chromeVisible ? idleOpacity() : '0';
+        if (text) {
+            pill.textContent = text;
+            pill.dataset.show = '1';
+            pill.style.opacity = chromeVisible ? '1' : '0';
+            pill.style.transform = 'translateX(0)';
+        } else {
+            pill.dataset.show = '0';
+            pill.style.opacity = '0';
+            pill.style.transform = 'translateX(6px)';
+        }
+    };
+
+    const run = () => {
+        if (btn.dataset.chipState === 'running') return;
+        window.clearTimeout(resetTimer);
+        const startedAt = Date.now();
+        const started = runOmakaseInBackground(folium, (ok) => {
+            const secs = ((Date.now() - startedAt) / 1000).toFixed(1);
+            paint(ok ? 'ok' : 'fail', ok ? `已重新生成 · ${secs}s` : '没生成出来，进操作台试试');
+            window.clearTimeout(resetTimer);
+            resetTimer = window.setTimeout(() => { paint('idle'); armDim(); }, 1900);
+        });
+        if (!started) {
+            // 操作台开着或已有一次在跑：给一句就收，不再排第二条。
+            paint(btn.dataset.chipState === 'running' ? 'running' : 'idle', '操作台开着，在里面点「一键生成」');
+            window.clearTimeout(resetTimer);
+            resetTimer = window.setTimeout(() => { if (btn.dataset.chipState === 'idle') paint('idle'); armDim(); }, 1700);
+            return;
+        }
+        paint('running', '正在生成…首次会慢一点');
+    };
+
+    // 长按进操作台：pointerdown 起计时，抬起/移出/取消都作废。
+    let pressTimer = null;
+    let longPressed = false;
+    const cancelPress = () => {
+        window.clearTimeout(pressTimer);
+        pressTimer = null;
+        btn.style.transform = 'scale(1)';
+    };
+    btn.addEventListener('pointerdown', (event) => {
+        event.stopPropagation();
+        btn.style.transform = 'scale(.92)';
+        wake();
+        longPressed = false;
+        pressTimer = window.setTimeout(() => {
+            pressTimer = null;
+            longPressed = true;
+            btn.style.transform = 'scale(1)';
+            try { openEditor(folium, { theme: ctx?.getTheme?.() ?? null }); } catch (error) { console.warn('[kinetic] 打开操作台失败', error); }
+        }, 700);
+    });
+    btn.addEventListener('pointerup', (event) => { event.stopPropagation(); cancelPress(); wake(); });
+    btn.addEventListener('pointercancel', () => cancelPress());
+    btn.addEventListener('pointerleave', () => cancelPress());
+    btn.addEventListener('click', (event) => {
+        // 按钮在舞台上：宿主靠单击显隐控制条，别让它跟着一起触发。
+        event.preventDefault();
+        event.stopPropagation();
+        if (longPressed) { longPressed = false; return; }
+        cancelPress();
+        wake();
+        run();
+    });
+
+    armDim();
+
+    /*
+     * 「点舞台 → 跟着收控制条」的手势镜像：
+     * 只读自己页面上的 pointer 事件，不查宿主节点、不认文案、不改宿主结构；
+     * 判定一次「单击舞台」= 没落在按钮/气泡上、没滑动、没长按、不在底部控制区。
+     */
+    let tapOnChip = false;
+    let tapX = 0;
+    let tapY = 0;
+    let tapAt = 0;
+    let tapMoved = false;
+    const onDocDown = (event) => {
+        const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
+        tapOnChip = path.includes(btn) || path.includes(pill);
+        tapX = event.clientX;
+        tapY = event.clientY;
+        tapAt = Date.now();
+        tapMoved = false;
+    };
+    const onDocMove = (event) => {
+        if (tapMoved) return;
+        if (Math.hypot(event.clientX - tapX, event.clientY - tapY) > 12) tapMoved = true;
+    };
+    const onDocUp = (event) => {
+        if (tapOnChip || tapMoved) return;
+        if (Date.now() - tapAt > 600) return;
+        const y = event.clientY;
+        if (y < 8) return;
+        if (y > window.innerHeight - CHROME_BOTTOM) return;
+        chromeVisible = !chromeVisible;
+        applyChrome();
+        if (!chromeVisible) armDim();
+    };
+    document.addEventListener('pointerdown', onDocDown, true);
+    document.addEventListener('pointermove', onDocMove, true);
+    document.addEventListener('pointerup', onDocUp, true);
+
+    wrap.appendChild(pill);
+    wrap.appendChild(btn);
+
+    return () => {
+        window.clearTimeout(dimTimer);
+        window.clearTimeout(resetTimer);
+        window.clearTimeout(pressTimer);
+        document.removeEventListener('pointerdown', onDocDown, true);
+        document.removeEventListener('pointermove', onDocMove, true);
+        document.removeEventListener('pointerup', onDocUp, true);
+        btn.remove();
+        pill.remove();
+    };
+};
+
+
+/**
  * 预热着的那一份后台操作台：面板一打开就悄悄装到屏幕外，点按钮时只注歌词 + 点大按钮，
  * 不用每次再解析 4.5MB 的引擎（之前慢主要慢在装页面）。
  */
@@ -303,12 +520,12 @@ const prewarmOmakase = (folium) => {
  *
  * @param {any} folium
  */
-const runOmakaseInBackground = (folium) => {
-    if (omakaseRunning) return;
+const runOmakaseInBackground = (folium, onDone) => {
+    if (omakaseRunning) return false;
     if (editorOverlay) {
         // 操作台已经开着：让用户在里面点，别开第二份引擎抢资源。
         try { folium.ui?.toast?.('操作台已打开，在里面点「一键生成」就行', { type: 'info' }); } catch { /* 忽略 */ }
-        return;
+        return false;
     }
     omakaseRunning = true;
 
@@ -340,6 +557,7 @@ const runOmakaseInBackground = (folium) => {
         try {
             folium.ui?.toast?.(ok ? '已按当前选项重新生成' : '一键生成没跑完，打开操作台试试', { type: ok ? 'success' : 'error' });
         } catch { /* 没 toast 就静默：按钮本身已经给了反馈 */ }
+        try { onDone?.(ok); } catch { /* 面板可能已经关了 */ }
     };
 
     const watchdog = window.setTimeout(() => finish(false), 25000);
@@ -361,6 +579,7 @@ const runOmakaseInBackground = (folium) => {
         console.warn('[kinetic] 后台生成失败', error);
         finish(false);
     });
+    return true;
 };
 
 /**
@@ -381,6 +600,9 @@ const installOmakaseChip = (folium) => {
 
     let barEntry = null;
     const barHosts = new Set();
+    // 每颗按钮自己的显隐判据：宿主重挂进度条时新 host 一进来就按当前样式定好，
+    // 不等 modeChanged（那一下往往比新 host 早）。
+    const barVisibility = new Set();
     // 宿主重新挂载这份按钮时，先把上一次挂的那颗清掉：
     // 旧实例留着不摘，点击后会和新实例各显示一颗（一颗空闲、一颗转圈），看着就是“飞出去了”。
     let barCleanup = null;
@@ -483,6 +705,13 @@ const installOmakaseChip = (folium) => {
                 activeChips.add(button);
                 barHosts.add(hostEl);
 
+                // 只在这一份样式（文字PV）下露脸：宿主重挂进度条时也当场按 mode 定，不靠事件赶。
+                const applyBarVisibility = () => {
+                    hostEl.style.display = isKinetic() ? '' : 'none';
+                };
+                barVisibility.add(applyBarVisibility);
+                applyBarVisibility();
+
                 let offColor = null;
                 if (ctx && typeof ctx.onChange === 'function') {
                     offColor = ctx.onChange(() => {
@@ -498,6 +727,7 @@ const installOmakaseChip = (folium) => {
                         parentSlot.removeEventListener('transitionend', onTransitionEnd);
                     }
                     window.removeEventListener('resize', place);
+                    barVisibility.delete(applyBarVisibility);
                     activeChips.delete(button);
                     barHosts.delete(hostEl);
                     button.remove();
@@ -514,12 +744,8 @@ const installOmakaseChip = (folium) => {
 
     /** 只有「文字PV」样式下这枚才有意义；切走时把宿主那层藏起来，不摘注册（摘了下次还得重注册）。 */
     const syncBarChip = () => {
-        const kinetic = isKinetic();
-        barHosts.forEach((host) => {
-            const want = kinetic ? '' : 'none';
-            if (host.style.display !== want) host.style.display = want;
-        });
-        if (kinetic) prewarmOmakase(folium);
+        barVisibility.forEach((apply) => { try { apply(); } catch { /* 按钮已随宿主卸载 */ } });
+        if (isKinetic()) prewarmOmakase(folium);
     };
     syncBarChip();
 
@@ -640,11 +866,19 @@ const mountKinetic = async (folium, container, ctx) => {
     };
     stageBridge = bridge;
 
+    // Lite 上没有播放条注册表：把「一键生成」放到舞台自己的容器里，省掉一路点进更多设置。
+    disposers.push(installStageChip(folium, wrap, ctx));
+
     /** 推工程：内容签名变了才发（引擎每收到一条就重算一遍完整 plan）。 */
     const sendProject = (force = false) => {
         if (!frame.contentWindow) return;
         const vp = viewport();
-        const signature = `${JSON.stringify(project)}|${vp.width}x${vp.height}`;
+        // 字体字节可能有十几 MB，不能把 Uint8Array 整个 JSON.stringify 进签名：
+        // 只记族名和长度，画面参数变了才重推。
+        const signatureProject = project.fontPayload
+            ? { ...project, fontPayload: { family: project.fontPayload.family, size: project.fontPayload.data?.byteLength || 0 } }
+            : project;
+        const signature = `${JSON.stringify(signatureProject)}|${vp.width}x${vp.height}`;
         if (!force && signature === sentSignature) return;
         sentSignature = signature;
         post({
@@ -666,12 +900,16 @@ const mountKinetic = async (folium, container, ctx) => {
      * 只传族名的话它只能去远处找，手机上必然失败。
      */
     const applyOwnFont = (font) => {
-        const display = String(project.fonts?.display || '');
-        if (!font || !display || display !== font.family) {
+        // 设置面板里选过字体时，这份选择就是最终字体：
+        // 不再要求 project.fonts.display 恰好等于它，否则操作台生成的 plan
+        // 一旦带上自己的 fonts，就会把用户选的字体悄悄抵掉。
+        const family = String(font?.family || '');
+        if (!font || !family) {
             project.fontPayload = undefined;
             return false;
         }
-        project.fontPayload = { family: display, data: font.buffer, weight: font.weight };
+        project.fonts = { ...(project.fonts || {}), display: family };
+        project.fontPayload = { family, data: font.buffer, weight: font.weight };
         return true;
     };
 
@@ -683,8 +921,12 @@ const mountKinetic = async (folium, container, ctx) => {
      */
     const syncOwnFont = (font, force = false) => {
         ownFont = font || null;
-        if (force || !customFonts) {
+        if (ownFont) {
+            // 用户选过字体就优先用它，操作台存下来的 fonts 不再抢。
             const liveFamily = resolveFontFamily(folium, ctx.getTheme(), ownFont);
+            project.fonts = liveFamily ? { ...(project.fonts || {}), display: liveFamily } : undefined;
+        } else if (force || !customFonts) {
+            const liveFamily = resolveFontFamily(folium, ctx.getTheme(), null);
             project.fonts = liveFamily ? { ...(project.fonts || {}), display: liveFamily } : undefined;
         }
         applyOwnFont(ownFont);
@@ -971,7 +1213,19 @@ export default function activate(folium) {
         genHint.style.cssText = 'font-size:11px;line-height:1.5;opacity:.45;';
         genBtn.addEventListener('click', () => {
             if (omakaseRunning) return;
-            runOmakaseInBackground(folium);
+            // Lite 宿主的 toast 是空桩，至少让这一行自己把进度说出来。
+            genBtn.disabled = true;
+            genHint.textContent = '正在生成…首次会慢一点';
+            const started = runOmakaseInBackground(folium, (ok) => {
+                genBtn.disabled = false;
+                genHint.textContent = ok
+                    ? '已重新生成，画面稍后刷新'
+                    : '没生成出来：先确认有歌在播，或进操作台手动点一次';
+            });
+            if (!started) {
+                genBtn.disabled = false;
+                genHint.textContent = '操作台开着，去里面点「一键生成」';
+            }
         });
         genRow.appendChild(genBtn);
         genRow.appendChild(genHint);
@@ -1004,11 +1258,21 @@ export default function activate(folium) {
         fontActions.appendChild(clearBtn);
 
         let fontBusy = false;
+        const fontLabel = (meta) => {
+            const name = String(meta?.name || '');
+            if (!name) return '未选择 · 跟随主题字体';
+            // Lite 宿主复制字体时会改成 UUID 文件名，对人没意义；只报大小。
+            if (/^[0-9a-f]{8}-[0-9a-f-]{27,}\.(ttf|otf|woff|woff2)$/i.test(name)) {
+                const mb = Number(meta?.size) / 1048576;
+                return mb > 0 ? `已选择 · ${mb.toFixed(1)} MB` : '已选择';
+            }
+            return name;
+        };
         const refreshFontStatus = () => {
             readFontMeta(folium).then((meta) => {
-                const name = String(meta?.name || '');
-                fontStatus.textContent = name || '未选择 · 跟随主题字体';
-                clearBtn.style.display = name ? '' : 'none';
+                const has = String(meta?.name || '');
+                fontStatus.textContent = fontLabel(meta);
+                clearBtn.style.display = has ? '' : 'none';
             }).catch(() => {
                 fontStatus.textContent = '未选择 · 跟随主题字体';
                 clearBtn.style.display = 'none';
