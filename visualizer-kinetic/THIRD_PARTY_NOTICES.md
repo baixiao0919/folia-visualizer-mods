@@ -6,7 +6,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 项目 | JIZURA（歌词动态视频制作工具）v0.10.1 |
+| 项目 | JIZURA（歌词动态视频制作工具）v0.13.0 |
 | 来源 | <https://852wa.github.io/JIZURA/> |
 | 许可 | MIT License |
 | 版权 | © 2026 hakoniwa |

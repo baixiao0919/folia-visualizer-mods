@@ -13,10 +13,9 @@
 // 点开后是一层自建全屏浮层。原版单文件版 editor.html 同样走 srcdoc，
 // 打开时把当前歌词与已存工程注进去，改动经 BroadcastChannel 回到这里，再转给渲染页。
 
-import { initProjectMemory, isLiteHost, readKineticProject, readKineticProjectMany } from './projectMemory.mjs';
+import { applyGlobalPrefs, initProjectMemory, isLiteHost, readKineticProject, readKineticProjectMany } from './projectMemory.mjs';
 import { mountEditorOverlay } from './editorPage.mjs';
 import { renderHtml } from './renderPage.mjs';
-import { clearFont, loadFont, pickFont, readFontMeta } from './fontFile.mjs';
 
 /** 图片里相对资源的落点：模组自己目录下的 jizura/。 */
 const JIZURA_BASE = new URL('./jizura/', import.meta.url).href;
@@ -84,13 +83,13 @@ const pickConcrete = (stack) => String(stack || '')
 /**
  * 主题最终该用哪个字体族名。
  *
- * - 用户在模组设置里自己选了字体文件：直接用那一份（族名固定，字节另走 fontPayload）；
- * - 主题指向 Folia 的「上传字体」：那是宿主私有存储里的东西，模组不再去读，按没选处理；
+ * 字体统一跟 Folia 主题走，模组不再自带选字体功能（Lite 作者的意见：别自己维护一套，
+ * 系统那边能改就够了）：
+ * - 主题指向 Folia 的「上传字体」：那是宿主私有存储里的东西，模组不去读，按没选处理；
  * - 衬线：换成渲染页里挂好的 Folia 衬线字体；
  * - 其余：第一个具体族名（安卓的黑体有 Noto Sans CJK 兜底）。
  */
-const resolveFontFamily = (folium, theme, ownFont) => {
-    if (ownFont?.family) return ownFont.family;
+const resolveFontFamily = (folium, theme) => {
     if (!theme) return '';
     const raw = String(theme.fontFamily || '').trim();
     if (raw) {
@@ -808,15 +807,16 @@ const mountKinetic = async (folium, container, ctx) => {
     const songKey = songKeys[0] || null;
     const lrc = toLrc(ctx.lines);
     const theme = ctx.getTheme();
-    /** 用户在模组设置里自己选的字体文件（授权还原后拿到的字节），渲染页要用它注册字形。 */
-    let ownFont = null;
-    const fontFamily = resolveFontFamily(folium, theme, ownFont);
+    const fontFamily = resolveFontFamily(folium, theme);
     const saved = readKineticProjectMany(songKeys);
 
-    /* ---- 工程：存过的优先（用户在编辑台调过），否则用主题四色与字体 ---- */
+    /* ---- 工程：全局开关打底 → 存过的覆盖 → 主题四色与字体 ---- */
+    // 开关与主题是面板级选择，不该因为这首歌没存过就退回默认：切歌保持同一套。
+    const { themeId: _prefTheme, ...prefSwitches } = applyGlobalPrefs({});
     let project = {
         lyrics: lrc,
         sourceLyrics: lrc,
+        ...prefSwitches,
         seed: saved?.seed ?? 20260922,
         colors: saved?.colors ?? {
             bg: theme?.backgroundColor || '#0a0a0a',
@@ -845,24 +845,18 @@ const mountKinetic = async (folium, container, ctx) => {
     let ready = false;
     let sentSignature = '';
     let sentPlanKey = '';
-    /**
-     * 这首歌的字体是不是「操作台里自己定的」。
-     * 是的话主题字体不抢（用户明确调过）；不是的话跟随主题，改字体重推一次。
-     */
-    let customFonts = Boolean(saved?.fonts);
 
     const post = (message) => {
         frame.contentWindow?.postMessage({ target: 'jizura-render', ...message }, '*');
     };
 
-    // 这一份桥给设置面板用：打开操作台时停外层渲染，关掉再恢复；刚选完字体也走它。
+    // 这一份桥给设置面板用：打开操作台时停外层渲染，关掉再恢复。
     const bridge = {
         songKey,
         lrc,
         theme,
         fontFamily,
         pause: (flag) => post({ type: 'pause', paused: Boolean(flag) }),
-        setFont: (font) => { try { syncOwnFont(font, true); } catch (error) { console.warn('[kinetic] 应用字体失败', error); } },
     };
     stageBridge = bridge;
 
@@ -873,12 +867,7 @@ const mountKinetic = async (folium, container, ctx) => {
     const sendProject = (force = false) => {
         if (!frame.contentWindow) return;
         const vp = viewport();
-        // 字体字节可能有十几 MB，不能把 Uint8Array 整个 JSON.stringify 进签名：
-        // 只记族名和长度，画面参数变了才重推。
-        const signatureProject = project.fontPayload
-            ? { ...project, fontPayload: { family: project.fontPayload.family, size: project.fontPayload.data?.byteLength || 0 } }
-            : project;
-        const signature = `${JSON.stringify(signatureProject)}|${vp.width}x${vp.height}`;
+        const signature = `${JSON.stringify(project)}|${vp.width}x${vp.height}`;
         if (!force && signature === sentSignature) return;
         sentSignature = signature;
         post({
@@ -892,50 +881,6 @@ const mountKinetic = async (folium, container, ctx) => {
             frameCap: 'off',
         });
     };
-
-    /**
-     * 自己选的歌词字体：把字节送进渲染页。
-     *
-     * 渲染页收到 project.fontPayload 后 new FontFace 注册，并把引擎所有字位钉到这个字体；
-     * 只传族名的话它只能去远处找，手机上必然失败。
-     */
-    const applyOwnFont = (font) => {
-        // 设置面板里选过字体时，这份选择就是最终字体：
-        // 不再要求 project.fonts.display 恰好等于它，否则操作台生成的 plan
-        // 一旦带上自己的 fonts，就会把用户选的字体悄悄抵掉。
-        const family = String(font?.family || '');
-        if (!font || !family) {
-            project.fontPayload = undefined;
-            return false;
-        }
-        project.fonts = { ...(project.fonts || {}), display: family };
-        project.fontPayload = { family, data: font.buffer, weight: font.weight };
-        return true;
-    };
-
-    /**
-     * 换字体：启动还原、设置面板刚选完、主题字体变了都走这里。
-     *
-     * @param font 自选字体（null = 清除）
-     * @param force true = 用户在设置面板里刚点的：即便编辑台里定过字体，也当场压过去
-     */
-    const syncOwnFont = (font, force = false) => {
-        ownFont = font || null;
-        if (ownFont) {
-            // 用户选过字体就优先用它，操作台存下来的 fonts 不再抢。
-            const liveFamily = resolveFontFamily(folium, ctx.getTheme(), ownFont);
-            project.fonts = liveFamily ? { ...(project.fonts || {}), display: liveFamily } : undefined;
-        } else if (force || !customFonts) {
-            const liveFamily = resolveFontFamily(folium, ctx.getTheme(), null);
-            project.fonts = liveFamily ? { ...(project.fonts || {}), display: liveFamily } : undefined;
-        }
-        applyOwnFont(ownFont);
-        sendProject(true);
-    };
-
-    const refreshFont = () => loadFont(folium).then(syncOwnFont).catch((error) => {
-        console.warn('[kinetic] 读取自选字体失败', error);
-    });
 
     const postSeek = (time) => {
         if (!frame.contentWindow) return;
@@ -1029,8 +974,6 @@ const mountKinetic = async (folium, container, ctx) => {
             }
             if (data.type !== 'project' || !data.project) return;
             project = { ...project, ...data.project, lyrics: lrc, sourceLyrics: lrc };
-            // 操作台存下来的工程带着自己的字体：从此这首歌的字体归它管，不再跟随主题。
-            if (data.project.fonts) customFonts = true;
             sendProject(true);
         };
     }
@@ -1081,23 +1024,15 @@ const mountKinetic = async (folium, container, ctx) => {
         const nextSignature = fontSignature(liveTheme);
         if (nextSignature !== lastFontSignature) {
             lastFontSignature = nextSignature;
-            if (!customFonts) {
-                const liveFamily = resolveFontFamily(folium, liveTheme, ownFont);
-                project.fonts = liveFamily ? { display: liveFamily } : undefined;
-                project.fontPayload = undefined;
-                sendProject(true);
-                refreshFont();
-                return;
-            }
-            // 编辑台里自定义过字体：主题字体不抢，但字节仍要跟着设置面板的选择走。
-            refreshFont();
+            // 字体只跟主题：主题换了就按新主题重推一次。
+            const liveFamily = resolveFontFamily(folium, liveTheme);
+            project.fonts = liveFamily ? { display: liveFamily } : undefined;
+            sendProject(true);
+            return;
         }
         sendProject();
     };
     ctx.onChange(onChange);
-
-    // 挂载时若已选过字体文件，把字节也送进去（首帧先按默认字画，注册完渲染页会自己重建）。
-    if (!customFonts) refreshFont();
 
     /* ---- 静态预览：只画一帧 ---- */
     if (ctx.staticMode && ctx.staticLineIndex !== null && ctx.staticLineIndex >= 0) {
@@ -1230,97 +1165,6 @@ export default function activate(folium) {
         genRow.appendChild(genBtn);
         genRow.appendChild(genHint);
         box.appendChild(genRow);
-
-        const fontBox = document.createElement('div');
-        fontBox.style.cssText = 'display:flex;flex-direction:column;gap:6px;padding:8px 0 2px;'
-            + 'border-top:1px solid color-mix(in srgb, currentColor 10%, transparent);';
-
-        const fontHead = document.createElement('div');
-        fontHead.style.cssText = 'display:flex;align-items:baseline;justify-content:space-between;gap:8px;';
-        const fontTitle = document.createElement('span');
-        fontTitle.textContent = '歌词字体';
-        fontTitle.style.cssText = 'font-weight:600;font-size:13px;line-height:1.4;';
-        const fontStatus = document.createElement('span');
-        fontStatus.style.cssText = 'font-size:11px;line-height:1.5;opacity:.55;'
-            + 'max-width:65%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
-        fontHead.appendChild(fontTitle);
-        fontHead.appendChild(fontStatus);
-
-        const fontHint = document.createElement('p');
-        fontHint.textContent = '选一份本机字体文件（ttf / otf / woff2）。只记文件名与授权，不读其它模组或宿主的存储。';
-        fontHint.style.cssText = 'margin:0;font-size:11px;line-height:1.6;opacity:.45;';
-
-        const fontActions = document.createElement('div');
-        fontActions.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;';
-        const pickBtn = smallButton('选择字体文件');
-        const clearBtn = smallButton('清除');
-        fontActions.appendChild(pickBtn);
-        fontActions.appendChild(clearBtn);
-
-        let fontBusy = false;
-        const fontLabel = (meta) => {
-            const name = String(meta?.name || '');
-            if (!name) return '未选择 · 跟随主题字体';
-            // Lite 宿主复制字体时会改成 UUID 文件名，对人没意义；只报大小。
-            if (/^[0-9a-f]{8}-[0-9a-f-]{27,}\.(ttf|otf|woff|woff2)$/i.test(name)) {
-                const mb = Number(meta?.size) / 1048576;
-                return mb > 0 ? `已选择 · ${mb.toFixed(1)} MB` : '已选择';
-            }
-            return name;
-        };
-        const refreshFontStatus = () => {
-            readFontMeta(folium).then((meta) => {
-                const has = String(meta?.name || '');
-                fontStatus.textContent = fontLabel(meta);
-                clearBtn.style.display = has ? '' : 'none';
-            }).catch(() => {
-                fontStatus.textContent = '未选择 · 跟随主题字体';
-                clearBtn.style.display = 'none';
-            });
-        };
-        refreshFontStatus();
-
-        pickBtn.addEventListener('click', () => {
-            if (fontBusy) return;
-            fontBusy = true;
-            pickBtn.disabled = true;
-            pickFont(folium).then((font) => {
-                if (font) {
-                    stageBridge?.setFont?.(font);
-                    try { folium.ui?.toast?.('歌词字体已换', { type: 'success' }); } catch { /* 老宿主没有 toast */ }
-                }
-            }).catch((error) => {
-                console.warn('[kinetic] 选字体失败', error);
-                const reason = error?.message === 'font-unsupported'
-                    ? '只认 ttf / otf / woff / woff2，ttc 字体集读不了'
-                    : error?.message === 'font-too-large' ? '字体文件超过 24 MB' : '这个字体读不出来';
-                try { folium.ui?.toast?.(reason, { type: 'error' }); } catch { /* 忽略 */ }
-            }).finally(() => {
-                fontBusy = false;
-                pickBtn.disabled = false;
-                refreshFontStatus();
-            });
-        });
-
-        clearBtn.addEventListener('click', () => {
-            if (fontBusy) return;
-            fontBusy = true;
-            clearBtn.disabled = true;
-            clearFont(folium).then(() => {
-                stageBridge?.setFont?.(null);
-            }).catch((error) => {
-                console.warn('[kinetic] 清除字体失败', error);
-            }).finally(() => {
-                fontBusy = false;
-                clearBtn.disabled = false;
-                refreshFontStatus();
-            });
-        });
-
-        fontBox.appendChild(fontHead);
-        fontBox.appendChild(fontHint);
-        fontBox.appendChild(fontActions);
-        box.appendChild(fontBox);
 
         // 面板一挂上来：顺手把后台那份预热引擎装上，点「一键生成」时只差一次注入。
         prewarmOmakase(folium);

@@ -10,55 +10,32 @@ const INDEX_KEY = 'kinetic_project_index';
 const LEGACY_KEY = 'kinetic_projects';
 const PREFIX = 'kinetic_project:';
 const MAX_ENTRIES = 24;
+/** 面板级选择（开关 + 主题）单独一条键，跟着人走，不跟歌走。 */
+const PREFS_KEY = 'kinetic_global_prefs';
 
 /** 宿主 storage 句柄（activate 时注入）。 */
 let hostStorage = null;
 
-/** Folia Lite（安卓壳）没有 folium.storage，用同源 localStorage 顶一份；桌面端仍走宿主 storage。 */
-const LITE_LS_PREFIX = 'kinetic_lite:';
+/** Folia Lite（安卓壳）判定：壳自己的标识里有 lite；只用来做 UI 差异，存储不再分叉。 */
 export const isLiteHost = (folium) => /lite/i.test(String(folium?.host?.folia || ''));
-const liteKey = (key) => LITE_LS_PREFIX + String(key || '');
-const liteRead = (key) => {
-  try {
-    const raw = window.localStorage.getItem(liteKey(key));
-    return raw ? JSON.parse(raw) : null;
-  } catch { return null; }
-};
-const liteStorage = {
-  async get(key) {
-    // 旧版把整包工程放在 kinetic_projects（无前缀），迁移时原样读出来。
-    if (key === LEGACY_KEY) {
-      try {
-        const raw = window.localStorage.getItem(LEGACY_KEY);
-        return raw ? JSON.parse(raw) : null;
-      } catch { return null; }
-    }
-    return liteRead(key);
-  },
-  async set(key, value) {
-    window.localStorage.setItem(liteKey(key), JSON.stringify(value));
-  },
-  async delete(key) {
-    if (key === LEGACY_KEY) { window.localStorage.removeItem(LEGACY_KEY); return; }
-    window.localStorage.removeItem(liteKey(key));
-  },
-  async keys() {
-    const out = [];
-    for (let i = 0; i < window.localStorage.length; i += 1) {
-      const name = window.localStorage.key(i);
-      if (name && name.startsWith(LITE_LS_PREFIX)) out.push(name.slice(LITE_LS_PREFIX.length));
-    }
-    return out;
-  },
-};
-export const resolveStorage = (folium) => {
-  if (isLiteHost(folium)) return liteStorage;
-  return folium?.storage || null;
-};
+
+/**
+ * 只用宿主给的 `folium.storage`，不再往宿主 localStorage 写（`kinetic_lite:` 那套已删）。
+ *
+ * Lite 1.1.4 上 `folium.storage` 还是空桩，所以安卓端工程暂时存不住 —— 这是有意的取舍：
+ * 维护者和 Lite 作者都要求别自己另起一套，等 Lite 把 `folium.storage` 补上就自动恢复。
+ */
+export const resolveStorage = (folium) => folium?.storage || null;
 /** 内存镜像：songKey -> { at, project }。 */
 let cache = {};
 /** 索引：songKey -> at（只用于启动时知道要读哪些键）。 */
 let index = {};
+/** 面板级偏好：开关 + 主题，跨歌生效，存在 PREFS_KEY 一条里。 */
+let globalPrefs = {};
+/** 偏好每改一次 +1：编辑台的注入签名带上它，改了偏好就能让预热那份重注。 */
+let prefsEpoch = 0;
+let prefsDirty = false;
+let prefsTimer = null;
 /** 待写盘的歌曲键（删除也走这里）。 */
 const dirty = new Set();
 let flushTimer = null;
@@ -206,6 +183,14 @@ export const initProjectMemory = async (folium) => {
     console.warn('[kinetic] 读取文字PV 工程索引失败', error);
   }
 
+  // 全局偏好：开关与主题是「人」的选择，不是某一首的排版，单独一条键。
+  try {
+    globalPrefs = cloneMap(await hostStorage.get(PREFS_KEY));
+    prefsEpoch += 1;
+  } catch (error) {
+    console.warn('[kinetic] 读取文字PV 全局偏好失败', error);
+  }
+
   // 旧版整包（localStorage 迁过来的第一版）读出来做一次内存迁移，然后把大键删掉腾配额。
   let legacy = {};
   try {
@@ -264,6 +249,76 @@ export const initProjectMemory = async (folium) => {
 
   schedule();
   return cache;
+};
+
+/* ---------- 面板级偏好：开关 + 主题，切歌不变 ---------- */
+
+/** 受「全局特效」开关管的那批字段：勾上才跨歌沿用。 */
+const FX_KEYS = ['extra', 'wa', 'typo', 'kinetic', 'horror', 'extra2', 'unify', 'typeset', 'themeId'];
+
+/**
+ * 面板上的「选择」，不是某一首的具体排版：
+ * 勾了「全局特效」就跨歌沿用，取消就各歌各存（globalFx 自己也要记，否则下次进来又变回来）。
+ */
+export const PREFS_KEYS = ['globalFx', ...FX_KEYS];
+
+export const readGlobalPrefs = () => ({ ...globalPrefs });
+
+/** 「全局特效」默认开：用户先把开关定住，想按单曲区分再自己取消。 */
+export const isGlobalFxOn = () => globalPrefs.globalFx !== false;
+
+/** 每改一次偏好 +1；用到签名里做「这份页面还新不新」的判断。 */
+export const globalPrefsEpoch = () => prefsEpoch;
+
+/** 把全局偏好铺到一份工程上（同名字段以全局为准）。全局特效关掉就原样返回。 */
+export const applyGlobalPrefs = (project) => {
+  const out = { ...(project || {}) };
+  out.globalFx = isGlobalFxOn();
+  if (isGlobalFxOn()) {
+    for (const key of FX_KEYS) {
+      if (globalPrefs[key] !== undefined) out[key] = globalPrefs[key];
+    }
+  }
+  return out;
+};
+
+const flushPrefs = () => {
+  prefsTimer = null;
+  if (!prefsDirty || !hostStorage) return;
+  prefsDirty = false;
+  const payload = { ...globalPrefs };
+  Promise.resolve()
+    .then(() => hostStorage.set(PREFS_KEY, payload))
+    .catch((error) => console.warn('[kinetic] 保存文字PV 全局偏好失败', error));
+};
+
+/**
+ * 记一条全局偏好。只认 PREFS_KEYS；值没变就不写盘，也不涨 epoch。
+ * 「全局特效」关着的时候，别的勾选一律不往全局写 —— 用户取消勾选就是想按单曲走。
+ * 调度写盘是为了防抖：编辑台每 500ms 采一次快照，连着勾几个开关只落一次。
+ */
+export const writeGlobalPrefs = (patch) => {
+  if (!patch || typeof patch !== 'object') return;
+  let changed = false;
+  const setOne = (key, raw) => {
+    const normalized = key === 'themeId' ? (raw || null) : Boolean(raw);
+    if (globalPrefs[key] !== normalized) {
+      globalPrefs[key] = normalized;
+      changed = true;
+    }
+  };
+  if (patch.globalFx !== undefined) setOne('globalFx', patch.globalFx);
+  if (isGlobalFxOn()) {
+    for (const key of FX_KEYS) {
+      if (patch[key] !== undefined) setOne(key, patch[key]);
+    }
+  }
+  if (!changed) return;
+  prefsEpoch += 1;
+  prefsDirty = true;
+  if (prefsTimer) clearTimeout(prefsTimer);
+  prefsTimer = setTimeout(flushPrefs, 400);
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event('kinetic:prefs-saved'));
 };
 
 /** 这首歌上次编辑过的工程；没有就返回 null。 */

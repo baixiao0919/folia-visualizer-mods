@@ -9,7 +9,14 @@
 //   2. 页面每 500ms 回一份快照 → 落进工程库，并广播给正在放的渲染页；
 //   3. 播放器的进度/播放态与页面的控制条互相同步。
 
-import { readKineticProjectMany, writeKineticProjectMany } from './projectMemory.mjs';
+import {
+    applyGlobalPrefs,
+    globalPrefsEpoch,
+    PREFS_KEYS,
+    readKineticProjectMany,
+    writeGlobalPrefs,
+    writeKineticProjectMany,
+} from './projectMemory.mjs';
 import { editorHtml } from './editorPageHtml.mjs';
 
 /** 页内相对资源（./editor-host.js 等）的落点：模组自己目录下的 jizura/。 */
@@ -132,8 +139,11 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
         fontFamily = resolveFontFamily(theme);
     };
 
-    /** 只用来判断「这份页面里的东西还跟外面一不一样」，不用很精确，换歌/换词/换皮肤都要能变。 */
-    const signatureOf = () => `${songKey || ''}|${lrc.length}|${lrc.slice(0, 48)}|${String((theme && (theme.id || theme.name || theme.key)) || '')}`;
+    /**
+     * 只用来判断「这份页面里的东西还跟外面一不一样」，不用很精确。
+     * 换歌／换词／换皮肤／改了全局开关都要能变 —— 最后一节就是为了让改了开关后页面重注一次。
+     */
+    const signatureOf = () => `${songKey || ''}|${lrc.length}|${lrc.slice(0, 48)}|${String((theme && (theme.id || theme.name || theme.key)) || '')}|${globalPrefsEpoch()}`;
     let injectedSignature = '';
     let injectedAt = 0;
 
@@ -145,7 +155,8 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
     const sendInject = () => {
         if (!ready) return;
         refreshContext();
-        const saved = readKineticProjectMany(songKeys) || {};
+        // 全局开关/主题铺在单曲工程之上：切歌之后界面也该还是用户勾的那一套。
+        const saved = applyGlobalPrefs(readKineticProjectMany(songKeys) || {});
         post({
             type: 'inject',
             songKey,
@@ -245,6 +256,12 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
         if (data.type === 'snapshot') {
             const project = data.project;
             if (!project || !songKey) return;
+            // 面板上的开关与主题是全局的：用户在这首歌里改一次，之后每首歌都按这一套来。
+            const prefsPatch = {};
+            for (const key of PREFS_KEYS) {
+                if (project[key] !== undefined) prefsPatch[key] = project[key];
+            }
+            writeGlobalPrefs(prefsPatch);
             // plan 一并存：下次放这首歌能直接复用这份排版，不用引擎再算。
             // 两个键都写：舞台的 song 可能没有 id，只写 id 键就会「存了但播放页读不到」。
             writeKineticProjectMany(songKeys, { ...project, plan: data.plan || project.plan || null });

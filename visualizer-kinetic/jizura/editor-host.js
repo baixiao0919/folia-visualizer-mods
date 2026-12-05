@@ -97,6 +97,11 @@
 
             J.uiApi.replan();
             J.uiApi.syncUI();
+            // 原版启动时字体/音频到位后会再自己 syncUI 一次，可能把刚注进去的开关显示刷回默认。
+            // 这里在它之后补一次同步，保证界面显示的就是存下来的那份。
+            window.setTimeout(() => {
+                try { J.uiApi.syncUI(); } catch { /* 页面已关 */ }
+            }, 300);
 
             // 原版把词写进 #lyrics 这个 textarea。值没跟上只是「歌词没替换成功」，
             // 版式参数已经注进去了 —— 照样允许采集，否则用户改的东西一个字都存不下来。
@@ -126,10 +131,31 @@
         return out;
     };
 
+    // 部件开关全部采集：它们决定 J.plan 抽哪些部件，漏掉一个，重启后按工程重算就会丢设置。
+    // themeId 是「一键生成」的主题下拉（不指定 / 文字PV / 和风 …），unify / typeset 也是面板上的勾选。
     const SNAPSHOT_KEYS = [
         'lyrics', 'sourceLyrics', 'style', 'seed', 'aspect', 'res', 'fps',
         'fx', 'timing', 'colors', 'fonts', 'wordColors', 'overrides', 'lang',
+        'extra', 'wa', 'typo', 'kinetic', 'horror', 'extra2', 'unify', 'typeset', 'themeId',
+        // 「全局特效」勾选：决定上面这些是跨歌沿用还是各歌各存
+        'globalFx',
     ];
+
+    /** 开关类字段的「当前值」：工程里没有这个键（老存档）就按界面同一套规则推一次。 */
+    const switchValues = (J, project) => {
+        const out = {};
+        const sets = Array.isArray(J.SET_ORDER) ? J.SET_ORDER : ['horror', 'typo', 'kinetic', 'extra2'];
+        for (const set of sets) {
+            out[set] = project[set] !== undefined
+                ? project[set] === true
+                : (typeof J.setOn === 'function' ? Boolean(J.setOn(project, set)) : undefined);
+        }
+        out.extra = project.extra === true;
+        out.wa = project.wa !== false;
+        out.unify = project.unify === true;
+        out.typeset = project.typeset === true;
+        return out;
+    };
 
     const collect = () => {
         const J = getJ();
@@ -137,6 +163,12 @@
         try {
             const project = J.ui.project;
             const snapshot = pick(project, SNAPSHOT_KEYS);
+            // 老工程里没有开关字段时也要落一次盘，否则「第一次进来改了、关掉再进来」会退回默认。
+            const switches = switchValues(J, project);
+            for (const key of Object.keys(switches)) {
+                if (snapshot[key] === undefined && switches[key] !== undefined) snapshot[key] = switches[key];
+            }
+            if (snapshot.themeId === undefined) snapshot.themeId = project.themeId || null;
             const plan = J.ui.plan || null;
             const payload = { songKey: state.songKey, project: snapshot, plan };
             const signature = JSON.stringify([snapshot, plan]);

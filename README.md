@@ -5,8 +5,8 @@
 # Folia 歌词样式模组（文字PV / 提示词）
 
 <p align="center">
-  <img src="assets/badges/kinetic-version.png" height="22" alt="kinetic 1.0.24">
-  <img src="assets/badges/prompt-version.png" height="22" alt="prompt 1.0.9">
+  <img src="https://img.shields.io/badge/kinetic-1.1.0-e05d44?labelColor=555555" height="22" alt="kinetic 1.1.0">
+  <img src="https://img.shields.io/badge/prompt-1.0.12-e05d44?labelColor=555555" height="22" alt="prompt 1.0.12">
   <img src="assets/badges/folia.png" height="22" alt="Folia >= 0.8.0">
   <img src="assets/badges/folium.png" height="22" alt="Folium 2.1">
   <img src="assets/badges/license.png" height="22" alt="MIT">
@@ -23,7 +23,7 @@
   </tr>
   <tr>
     <td><b>文字PV</b><br><code>visualizer-kinetic</code></td>
-    <td>逐字排版的整页 PV 编辑台，十二套风格；样式设置面板里点「一键生成」就能按上次的勾选重出一版，走带条上也有一枚同样的按钮。</td>
+    <td>逐字排版的整页 PV 编辑台，十二套风格；引擎升到 JIZURA 0.13，演出部件 1,715 个。样式设置面板里点「一键生成」就能按上次的勾选重出一版，走带条上也有一枚同样的按钮。</td>
   </tr>
   <tr>
     <td><b>提示词</b><br><code>visualizer-prompt</code></td>
@@ -31,7 +31,7 @@
   </tr>
 </table>
 
-两个模组都不需要账号。文字PV 的编辑台整页内置在模组里，提示词的 Pixi 运行时打在 `stage/stage.js` 里；歌词、主题四色与字体由 Folia 推入。唯一的网络请求是向 `cdn.jsdmirror.cn` 取 Folia 同款衬线字体（Noto Serif SC）垫底，自己选了字体文件就不必走它。
+两个模组都不需要账号。文字PV 的编辑台整页内置在模组里，提示词的 Pixi 运行时打在 `stage/stage.js` 里；歌词、主题四色与字体由 Folia 推入。唯一的网络请求是向 `cdn.jsdmirror.cn` 取 Folia 同款衬线字体（Noto Serif SC）垫底。字体上两者走两条路：文字PV 1.1.0 起不再自带字体系统，直接跟随 Folia 的主题字体；提示词仍可在样式设置里自己选一份本机字体文件。
 
 ## 预览
 
@@ -66,9 +66,11 @@
 
 ## 歌词字体
 
-两个模组都不再去读 Folia 的私有歌词库（宿主那套「上传字体」存在它自己的 IndexedDB 里，模组拿不到，也不该拿）。改法是：在「设置 → 模组 → 对应样式 → 歌词字体」里自己选一份本机字体文件（`.ttf` / `.otf` / `.woff2`，上限 24 MB），模组把它存进自己的 `folium.storage`（键 `lyrics_font_file`，只记授权句柄、文件名与大小），下次进播放页自动还原。不选就跟随主题字体。
+**文字PV（1.1.0 起）**：模组不再带自己的字体系统——不选文件、不读宿主存储、不调安卓壳的原生接口。歌词字体一律跟随 Folia 的主题字体：在「设置 → 外观 / 主题」里换字体，播放页的文字跟着换。主题是衬线时用内置的 `Folia Noto Serif SC`，其余用主题给的具体族名；本机缺字时回落 `system-ui / Noto Sans CJK SC`。这是按模组市场维护者与 Folia Lite 作者的意见改的：字体归宿主管，模组只负责渲染。
 
-衬线的兜底仍是 Folia 主程序同款 `Folia Noto Serif SC`，需要联网时从 `cdn.jsdmirror.cn` 取；自己选了字体文件就以选中的为准，不再请求它。
+**提示词**：样式设置面板里有「歌词字体」，可以选一份本机字体文件（`.ttf` / `.otf` / `.woff2`，上限 24 MB），模组把它存进自己的 `folium.storage`（键 `lyrics_font_file`，只记授权句柄、文件名与大小），下次进播放页自动还原。不选就跟随主题字体。两个模组都不去读 Folia 的私有歌词库（宿主那套「上传字体」在它自己的 IndexedDB 里，模组拿不到，也不该拿）。
+
+衬线的兜底仍是 Folia 主程序同款 `Folia Noto Serif SC`，需要联网时从 `cdn.jsdmirror.cn` 取；提示词里选了字体文件就以选中的为准，不再请求它。
 
 ## 目录
 
