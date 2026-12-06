@@ -5,7 +5,7 @@
 # Folia 歌词样式模组（文字PV / 提示词）
 
 <p align="center">
-  <img src="https://img.shields.io/badge/kinetic-1.1.5-e05d44?labelColor=555555" height="22" alt="kinetic 1.1.5">
+  <img src="https://img.shields.io/badge/kinetic-1.1.6-e05d44?labelColor=555555" height="22" alt="kinetic 1.1.6">
   <img src="https://img.shields.io/badge/prompt-1.0.12-e05d44?labelColor=555555" height="22" alt="prompt 1.0.12">
   <img src="assets/badges/folia.png" height="22" alt="Folia >= 0.8.0">
   <img src="assets/badges/folium.png" height="22" alt="Folium 2.1">
@@ -23,7 +23,7 @@
   </tr>
   <tr>
     <td><b>文字PV</b><br><code>visualizer-kinetic</code></td>
-    <td>逐字排版的整页 PV 编辑台，十二套风格；引擎升到 JIZURA 0.13，演出部件 1,715 个。样式设置面板里点「一键生成」就能按上次的勾选重出一版，走带条上也有一枚同样的按钮。</td>
+    <td>逐字排版的整页 PV 编辑台，十二套风格；引擎升到 JIZURA 0.13，演出部件 1,715 个。样式设置面板里点「一键生成」就能按上次的勾选重出一版，走带条上还有一枚「一键导出」：点一下按当前设置直接导 MP4，按钮上走 1%→100%。</td>
   </tr>
   <tr>
     <td><b>提示词</b><br><code>visualizer-prompt</code></td>

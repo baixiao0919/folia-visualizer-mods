@@ -191,6 +191,14 @@ export const initProjectMemory = async (folium) => {
     console.warn('[kinetic] 读取文字PV 全局偏好失败', error);
   }
 
+  // 导出设置单独一条：比例/分辨率/fps/背景/留中，勾了锁就跨歌沿用。
+  try {
+    const savedExport = cloneMap(await hostStorage.get(EXPORT_PREFS_KEY));
+    if (Object.keys(savedExport).length) exportPrefs = { ...exportPrefs, ...savedExport };
+  } catch (error) {
+    console.warn('[kinetic] 读取文字PV 导出设置失败', error);
+  }
+
   // 旧版整包（localStorage 迁过来的第一版）读出来做一次内存迁移，然后把大键删掉腾配额。
   let legacy = {};
   try {
@@ -319,6 +327,60 @@ export const writeGlobalPrefs = (patch) => {
   if (prefsTimer) clearTimeout(prefsTimer);
   prefsTimer = setTimeout(flushPrefs, 400);
   if (typeof window !== 'undefined') window.dispatchEvent(new Event('kinetic:prefs-saved'));
+};
+
+/* ---------- 导出设置：勾了「全局导出设置」就跨歌沿用 ---------- */
+
+const EXPORT_PREFS_KEY = 'kinetic_export_prefs';
+/** 归「全局导出设置」管的那几项；导出范围（rngFrom/rngTo）不在里面，每首各选。 */
+const EXPORT_FIELDS = ['aspect', 'res', 'fps', 'keyBg', 'centerFree', 'centerDir'];
+/** 默认锁：用户抱怨的就是「换一首歌又恢复默认」，新装也按记住处理，要临时改就取消勾选。 */
+let exportPrefs = { lock: true, aspect: '16:9', res: 1080, fps: 24, keyBg: 'off', centerFree: false, centerDir: 'tb' };
+let exportPrefsTimer = null;
+
+export const readExportPrefs = () => ({ ...exportPrefs });
+export const isExportLockOn = () => exportPrefs.lock !== false;
+
+/** 换歌/重开操作台时把锁住的导出设置铺回去（不锁就原样返回）。 */
+export const applyExportPrefs = (project) => {
+  const out = { ...(project || {}) };
+  if (!isExportLockOn()) return out;
+  for (const key of EXPORT_FIELDS) {
+    if (exportPrefs[key] !== undefined) out[key] = exportPrefs[key];
+  }
+  return out;
+};
+
+const flushExportPrefs = () => {
+  exportPrefsTimer = null;
+  if (!hostStorage) return;
+  Promise.resolve()
+    .then(() => hostStorage.set(EXPORT_PREFS_KEY, { ...exportPrefs }))
+    .catch((error) => console.warn('[kinetic] 保存文字PV 导出设置失败', error));
+};
+
+/**
+ * 记导出设置。lock 关掉时只记 lock 本身，其余按单曲走。
+ * 期望值类型：res/fps 记数字，其余按字符串/布尔。
+ */
+export const writeExportPrefs = (patch) => {
+  if (!patch || typeof patch !== 'object') return;
+  let changed = false;
+  if (patch.lock !== undefined) {
+    const next = patch.lock !== false;
+    if (exportPrefs.lock !== next) { exportPrefs.lock = next; changed = true; }
+  }
+  if (isExportLockOn()) {
+    for (const key of EXPORT_FIELDS) {
+      if (patch[key] === undefined) continue;
+      const next = (key === 'res' || key === 'fps') ? Number(patch[key]) : patch[key];
+      if (exportPrefs[key] !== next) { exportPrefs[key] = next; changed = true; }
+    }
+  }
+  if (!changed) return;
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event('kinetic:export-prefs-saved'));
+  if (exportPrefsTimer) clearTimeout(exportPrefsTimer);
+  exportPrefsTimer = setTimeout(flushExportPrefs, 300);
 };
 
 /** 这首歌上次编辑过的工程；没有就返回 null。 */

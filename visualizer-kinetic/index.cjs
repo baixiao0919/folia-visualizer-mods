@@ -46,18 +46,55 @@ module.exports = function activate(api) {
     let lastDir = null;
     /** 用户已经选好、还没等来下载的落点。 */
     let pending = null;
+    /** 最近一次真写成功的文件：模组用它核对「完成」是不是真的。 */
+    let lastSaved = null;
+
+    const dirFile = () => path.join(app.getPath('userData'), 'kinetic-export-dir.txt');
+    const rememberDir = (dir) => {
+        try { fs.writeFileSync(dirFile(), dir); } catch { /* 记不住就每次回到视频目录 */ }
+    };
+    try {
+        const kept = fs.readFileSync(dirFile(), 'utf8').trim();
+        if (kept && fs.existsSync(kept)) lastDir = kept;
+    } catch { /* 还没有记录 */ }
 
     const pickOwner = () => {
         const windows = BrowserWindow.getAllWindows().filter((w) => w && !w.isDestroyed());
         return windows.find((w) => w.isVisible()) || windows[0] || undefined;
     };
 
+    // 页面拿不到歌名时会退回 jizura.mp4，直接回车就把上一部片覆盖掉。默认名先让开已存在的文件。
+    const uniqueIn = (dir, fileName) => {
+        const extension = path.extname(fileName);
+        const base = path.basename(fileName, extension);
+        let candidate = path.join(dir, fileName);
+        for (let i = 2; fs.existsSync(candidate) && i < 500; i += 1) {
+            candidate = path.join(dir, `${base} (${i})${extension}`);
+        }
+        return candidate;
+    };
+
+    /** 播放条上的「一键导出」走这条：直接落到上次的目录，不打断用户。 */
+    api.rpc.handle('auto-save-path', async (payload) => {
+        const name = (payload && typeof payload.name === 'string' && payload.name.trim()) || 'jizura.mp4';
+        const ext = path.extname(name).toLowerCase() || '.mp4';
+        let target = null;
+        try {
+            target = uniqueIn(lastDir || app.getPath('videos'), name);
+        } catch { return { path: null }; }
+        pending = { path: target, at: Date.now(), ext };
+        trace(`auto: ${target}`);
+        return { path: target };
+    });
+
+    api.rpc.handle('last-saved', async () => lastSaved);
+
     api.rpc.handle('pick-save-path', async (payload) => {
         const name = (payload && typeof payload.name === 'string' && payload.name.trim()) || 'jizura.mp4';
         const ext = path.extname(name).toLowerCase() || '.mp4';
         let defaultPath = name;
         try {
-            defaultPath = path.join(lastDir || app.getPath('videos'), name);
+            defaultPath = uniqueIn(lastDir || app.getPath('videos'), name);
         } catch { defaultPath = name; }
 
         const result = await dialog.showSaveDialog(pickOwner(), {
@@ -97,7 +134,7 @@ module.exports = function activate(api) {
             try {
                 item.setSaveDialogOptions({
                     title: '保存导出的文件',
-                    defaultPath: path.join(lastDir || app.getPath('videos'), filename),
+                    defaultPath: uniqueIn(lastDir || app.getPath('videos'), filename),
                     filters: filtersFor(ext),
                 });
             } catch { /* 老版本没有这个方法就交给默认保存框 */ }
@@ -108,7 +145,11 @@ module.exports = function activate(api) {
             let saved = '';
             try { saved = item.getSavePath(); } catch { saved = ''; }
             trace(`done state=${state} saved=${saved}`);
-            if (state === 'completed' && saved) lastDir = path.dirname(saved);
+            if (state === 'completed' && saved) {
+                lastDir = path.dirname(saved);
+                rememberDir(lastDir);
+                try { lastSaved = { path: saved, size: fs.statSync(saved).size, at: Date.now() }; } catch { lastSaved = { path: saved, size: 0, at: Date.now() }; }
+            }
             if (state === 'completed') log('info', '导出写入', saved);
         });
     });
