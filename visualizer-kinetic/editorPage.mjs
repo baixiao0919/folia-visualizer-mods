@@ -33,11 +33,73 @@ const withBase = (html) => {
 
 /**
  * 沙箱文档调 showSaveFilePicker 必抛 SecurityError（"Sandboxed documents aren't allowed to show a file picker"），
- * 页面里那条「保存到文件」只会弹一句报错。把它抹掉，导出统一走 <a download>，
- * 再由 main 入口（index.cjs）接住下载、弹系统保存框让用户选路径。
+ * 所以「保存到文件」那条路一律关掉。导出改成：点按钮 → 先向宿主要素保存路径 → 用户选好 → 才开始编码，
+ * 编完由 <a download> 落到那个路径（main 入口按登记的路径直接 setSavePath，不再问第二次）。
  */
-const withoutFilePicker = (html) => {
-    const tag = '<script>(function(){try{Object.defineProperty(window,"showSaveFilePicker",{value:undefined,configurable:true,writable:true});}catch(e){try{window.showSaveFilePicker=undefined;}catch(e2){}}})();</script>';
+const withSaveBridge = (html) => {
+    const tag = [
+        '<script>(function(){',
+        'try{Object.defineProperty(window,"showSaveFilePicker",{value:undefined,configurable:true,writable:true});}catch(e){try{window.showSaveFilePicker=undefined;}catch(e2){}}',
+        'var waiting=null;',
+        'var passing=false;',
+        'function tip(text){var d=document.getElementById("__kTip");if(!d){d=document.createElement("div");d.id="__kTip";d.style.cssText="position:fixed;z-index:2147483647;left:50%;top:14px;transform:translateX(-50%);background:rgba(20,20,22,.92);color:#fff;font:13px/1.6 system-ui,sans-serif;padding:8px 16px;border-radius:9px;box-shadow:0 6px 20px rgba(0,0,0,.35);pointer-events:none";document.body.appendChild(d);}d.textContent=text;}',
+        'function untip(){var d=document.getElementById("__kTip");if(d)d.remove();}',
+        'window.__kineticSaveTarget=null;',
+        'function ask(name){return new Promise(function(res){',
+        '  waiting=res;',
+        '  try{parent.postMessage({source:"kinetic-page",type:"pick-path",name:name},"*");}catch(e){waiting=null;res(null);return;}',
+        '  setTimeout(function(){if(waiting===res){waiting=null;res(null);}},300000);',
+        '});}',
+        'window.addEventListener("message",function(e){',
+        '  var d=e.data;',
+        '  if(!d||d.source!=="folia-kinetic")return;',
+        '  if(d.type==="picked-path"){',
+        '    window.__kineticSaveTarget=d.path||null;',
+        '    var r=waiting;waiting=null;',
+        '    if(r)r(d.path||null);',
+        '    return;',
+        '  }',
+        '  if(d.type==="audio-pending"){window.__kAudioPending=true;return;}',
+        '  if(d.type==="audio-failed"){window.__kAudioPending=false;return;}',
+        '  if(d.type==="audio"&&(d.blob||d.buffer)){',
+        '    window.__kAudioPending=false;',
+        '    try{',
+        '      var inp=document.getElementById("audioFile");',
+        '      if(!inp)return;',
+        '      var f=new File([d.blob||d.buffer],d.name||"audio.mp3");',
+        '      var dt=new DataTransfer();dt.items.add(f);',
+        '      inp.files=dt.files;',
+        '      inp.dispatchEvent(new Event("change",{bubbles:true}));',
+        '    }catch(err){try{console.warn("kinetic audio",err);}catch(e2){}}',
+        '  }',
+        '});',
+        'document.addEventListener("click",function(e){',
+        '  var b=e.target&&e.target.closest?e.target.closest("#eMP4,#btnMP4"):null;',
+        '  if(!b)return;',
+        '  if(passing)return;',
+        '  if(document.body.innerText.indexOf("帧 ")>=0)return;',
+        '  e.preventDefault();e.stopPropagation();',
+        '  var t=(window.J&&J.ui&&J.ui.project&&(J.ui.project.title||""))||"jizura";',
+        '  ask(String(t)+".mp4").then(function(p){',
+        '    if(!p)return;',
+        '    var go=function(){passing=true;try{b.click();}finally{passing=false;}};',
+        '    var needWait=function(){',
+        '      if(window.__kAudioPending)return true;',
+        '      var an=document.getElementById("audioName");',
+        '      return !!(an&&an.textContent.indexOf("正在分析")>=0);',
+        '    };',
+        '    if(!needWait()){go();return;}',
+        '    tip("正在准备歌曲音频，请稍候…");',
+        '    var t0=Date.now();',
+        '    var wait=function(){',
+        '      if(!needWait()||Date.now()-t0>240000){untip();go();return;}',
+        '      setTimeout(wait,400);',
+        '    };',
+        '    wait();',
+        '  });',
+        '},true);',
+        '})();<\/script>'
+    ].join('');
     return /<\/body>/i.test(html) ? html.replace(/<\/body>/i, `${tag}</body>`) : html + tag;
 };
 
@@ -110,7 +172,7 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
     // allow-downloads 是导出要用的：没有它 Chromium 会把 <a download> 静默丢掉，文件根本不落盘。
     frame.setAttribute('sandbox', 'allow-scripts allow-downloads');
     // 与渲染页同一条路：html 当字符串进 srcdoc，<base> 把 ./editor-host.js 指回 jizura/。
-    frame.srcdoc = withoutFilePicker(withBase(editorHtml));
+    frame.srcdoc = withSaveBridge(withBase(editorHtml));
     wrap.appendChild(frame);
 
     // 返回只走手势与 Esc，不放任何悬浮按钮：左右两侧边缘往内划都能关台，中间照常编辑。
@@ -162,6 +224,103 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
         frame.contentWindow?.postMessage({ source: MOD_SOURCE, ...message }, '*');
     };
 
+    /**
+     * 把正在放的这首歌推进编辑台。
+     * 编辑台拿不到音频时，导出的 MP4 只有画面没有声音（页面会提示「未载入音乐」）。
+     * 音源就是播放页 <audio> 的 folia-mod:// 地址，主窗口能直接读。
+     */
+    let audioSrcSent = '';
+    let audioFetching = false;
+    // 同一首歌只下一次：28MB 走 Range 并行也要一分钟上下，缓存成 Blob 供重建的编辑台秒发。
+    // 挂在 window 上：关台再开、换歌不丢，只有换 src 才重新下载。
+    const audioCache = (window.__kineticAudioCache ||= { src: '', blob: null });
+    const audioLog = (text) => {
+        try {
+            const box = window.__kineticPush || (window.__kineticPush = []);
+            box.push(`${new Date().toISOString().slice(11, 19)} ${text}`);
+            if (box.length > 40) box.shift();
+        } catch { /* 忽略 */ }
+    };
+    const pushSongAudio = async () => {
+        // 预热的编辑台只服务「一键生成」，用不到音频：不拉，省一次 28MB 下载。
+        if (background) return;
+        if (!ready || audioFetching) return;
+        let src = '';
+        try {
+            const el = document.querySelector('audio');
+            src = el ? (el.currentSrc || el.src || '') : '';
+        } catch { src = ''; }
+        if (window.__kPushSrc !== src) {
+            window.__kPushSrc = src;
+            audioLog(`src=${src.slice(0, 60)}`);
+        }
+        if (!src) return;
+        if (!/^(folia-mod|file|blob|https?):/i.test(src)) return;
+        let title = 'audio';
+        try { title = folium.playback.getState().song?.title || 'audio'; } catch { /* 忽略 */ }
+        const name = `${title}.mp3`;
+        if (audioCache.src === src && audioCache.blob) {
+            if (audioSrcSent === src) return;
+            audioSrcSent = src;
+            post({ type: 'audio-pending' });
+            post({ type: 'audio', name, blob: audioCache.blob });
+            audioLog('cache-hit');
+            return;
+        }
+        if (audioSrcSent === src) return;
+        audioFetching = true;
+        post({ type: 'audio-pending' });
+        try {
+            // folia-mod:// 的流一次读到底要 90 秒左右，但支持 Range：分 6 路并行拼回来，十秒内拿完。
+            const blob = new Blob([await (async () => {
+                const t0 = performance.now();
+                const grab = async (range) => {
+                    const ctl = new AbortController();
+                    const timer = setTimeout(() => ctl.abort(), 20000);
+                    try {
+                        return await fetch(src, { headers: { Range: range }, cache: 'no-store', signal: ctl.signal });
+                    } finally {
+                        clearTimeout(timer);
+                    }
+                };
+                const probe = await grab('bytes=0-1');
+                const total = Number(((probe.headers.get('content-range') || '').split('/')[1]) || 0);
+                audioLog(`probe ${probe.status} total=${total}`);
+                if (!total) return new Uint8Array(await probe.arrayBuffer());
+                const chunk = 2 * 1024 * 1024;
+                const starts = [];
+                for (let s = 0; s < total; s += chunk) starts.push(s);
+                const out = new Uint8Array(total);
+                let next = 0;
+                const worker = async () => {
+                    while (next < starts.length) {
+                        const s = starts[next++];
+                        const e = Math.min(total, s + chunk) - 1;
+                        const res = await grab(`bytes=${s}-${e}`);
+                        if (!res.ok && res.status !== 206) throw new Error(`range ${res.status}`);
+                        out.set(new Uint8Array(await res.arrayBuffer()), s);
+                    }
+                };
+                await Promise.all(Array.from({ length: Math.min(6, starts.length) }, worker));
+                audioLog(`parallel ${starts.length} parts ${total} bytes in ${Math.round(performance.now() - t0)}ms`);
+                return out;
+            })()]);
+            audioSrcSent = src;
+            audioCache.src = src;
+            audioCache.blob = blob;
+            post({ type: 'audio', name, blob });
+            audioLog('sent');
+        } catch (error) {
+            audioLog(`error ${error && error.message ? error.message : error}`);
+            console.warn('[kinetic] 取当前音频失败', error);
+            post({ type: 'audio-failed' });
+            // 失败不清 audioSrcSent，免得每 300ms 重试一次；切歌换 src 会再试。
+            audioSrcSent = src;
+        } finally {
+            audioFetching = false;
+        }
+    };
+
     /** 把歌词与存过的工程注进去；页面没就绪就等它的 ready。 */
     const sendInject = () => {
         if (!ready) return;
@@ -180,6 +339,8 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
         });
         injectedSignature = signatureOf();
         injectedAt = Date.now();
+        // 预热的那份也会被直接拿来当操作台，音频一起推过去，免得导出没声音。
+        pushSongAudio();
     };
 
     /* ---- 后台一键生成：等页面就绪 → 点编辑台那颗「一键生成」→ 等快照落库 ---- */
@@ -254,7 +415,21 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
     const onMessage = (event) => {
         if (event.source !== frame.contentWindow) return;
         const data = event.data;
-        if (!data || data.source !== HOST_SOURCE) return;
+        if (!data) return;
+
+        // 编辑台点导出时先来要保存路径：交给 main 入口弹系统保存框，选好再开始编码。
+        if (data.source === 'kinetic-page' && data.type === 'pick-path') {
+            Promise.resolve()
+                .then(() => folium.rpc.call('pick-save-path', { name: data.name }))
+                .then((result) => post({ type: 'picked-path', path: (result && result.path) || null }))
+                .catch((error) => {
+                    console.warn('[kinetic] 保存框失败', error);
+                    post({ type: 'picked-path', path: null });
+                });
+            return;
+        }
+
+        if (data.source !== HOST_SOURCE) return;
 
         if (data.type === 'ready') {
             ready = true;
@@ -343,6 +518,8 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
             lastPosition = position;
             post({ type: 'seek', time: position });
         }
+        // 换歌后音源会变：补一份新的给编辑台，否则导出还是没声音。
+        pushSongAudio();
     };
     if (!background) {
         const timer = window.setInterval(syncTransport, 300);
