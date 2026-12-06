@@ -479,12 +479,25 @@ const destroyWarmEditor = () => {
     entry.host.remove();
 };
 
+/**
+ * 预热层的可见度：全程 0，不画。
+ * 早期担心「不可见 = rAF 被掐」，才留了 0.01；实测（2026-12-06）容器 opacity:0 时 iframe 的 rAF 仍是 ~103fps，
+ * 和可见时一致——Chrome 掐帧只认离屏/display:none，不认 opacity。0.01 那 1% 在深色页面上会闪出一层面板残影，
+ * 所以生成期间也不再抬起来。
+ */
+const WARM_OPACITY_IDLE = '0';
+const WARM_OPACITY_RUNNING = '0';
+const setWarmOpacity = (entry, value) => {
+    if (!entry?.host) return;
+    entry.host.style.opacity = value;
+};
+
 const ensureWarmEditor = (folium) => {
     if (warmEditor) return warmEditor;
-    const host = document.createElement('div');
-    // 留在视口内、几乎全透明：放到屏幕外（-20000px）时 Chrome 会把 iframe 的 rAF 掐到很低，
+    const host = document.createElement('div');    // 留在视口内、几乎全透明：放到屏幕外（-20000px）时 Chrome 会把 iframe 的 rAF 掐到很低，
     // 引擎的「一键生成」是靠动画帧推进的，一掐就等于卡死。尺寸仍按 1440×900 给，排版量字宽不变。
-    host.style.cssText = 'position:fixed;left:0;top:0;width:1440px;height:900px;opacity:0.01;pointer-events:none;z-index:1;overflow:hidden;';
+    // 空闲时也始终 opacity:0：0.01 在深色播放页上会透出一层操作台面板的灰影，生成期间闪一下同样刺眼。
+    host.style.cssText = 'position:fixed;left:0;top:0;width:1440px;height:900px;opacity:0;pointer-events:none;z-index:1;overflow:hidden;';
     document.body.appendChild(host);
     const entry = { host, handle: null, ready: false, waiters: [], usedAt: Date.now() };
     warmEditor = entry;
@@ -494,6 +507,8 @@ const ensureWarmEditor = (folium) => {
         onReady: () => {
             entry.ready = true;
             entry.usedAt = Date.now();
+            // 装好就藏到底：预热层永远不参与绘制。
+            setWarmOpacity(entry, WARM_OPACITY_IDLE);
             entry.waiters.splice(0).forEach((fn) => { try { fn(); } catch { /* 忽略 */ } });
             armWarmIdle();
         },
@@ -531,6 +546,8 @@ const runOmakaseInBackground = (folium, onDone) => {
     const startedAt = Date.now();
     const entry = ensureWarmEditor(folium);
     entry.usedAt = startedAt;
+    // 跑动画也不需要露出来：opacity:0 不影响 rAF，保持不可见即可。
+    setWarmOpacity(entry, WARM_OPACITY_RUNNING);
     window.__kineticOmakase = { startedAt, warm: entry.ready, ms: null, ok: null };
 
     let settled = false;
@@ -546,7 +563,10 @@ const runOmakaseInBackground = (folium, onDone) => {
         activeChips.forEach((item) => setIdleChip(item));
         omakaseRunning = false;
         entry.usedAt = Date.now();
-        if (warmEditor === entry) armWarmIdle();
+        if (warmEditor === entry) {
+            setWarmOpacity(entry, WARM_OPACITY_IDLE);
+            armWarmIdle();
+        }
         if (window.__kineticOmakase) {
             window.__kineticOmakase.ms = Date.now() - startedAt;
             window.__kineticOmakase.ok = ok;
@@ -565,6 +585,8 @@ const runOmakaseInBackground = (folium, onDone) => {
 
     whenReady().then(() => {
         if (settled) return null;
+        // onReady 会把它收回空闲态；这里再设一次保持 0，别让任何路径把它抬起来。
+        setWarmOpacity(entry, WARM_OPACITY_RUNNING);
         // 页面里的歌词还跟外面一样就不用重注，直接点；换歌换皮肤才重注并给它一点时间落界面。
         let same = false;
         try {
