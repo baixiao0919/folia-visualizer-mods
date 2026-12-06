@@ -31,6 +31,16 @@ const withBase = (html) => {
     return tag + html;
 };
 
+/**
+ * 沙箱文档调 showSaveFilePicker 必抛 SecurityError（"Sandboxed documents aren't allowed to show a file picker"），
+ * 页面里那条「保存到文件」只会弹一句报错。把它抹掉，导出统一走 <a download>，
+ * 再由 main 入口（index.cjs）接住下载、弹系统保存框让用户选路径。
+ */
+const withoutFilePicker = (html) => {
+    const tag = '<script>(function(){try{Object.defineProperty(window,"showSaveFilePicker",{value:undefined,configurable:true,writable:true});}catch(e){try{window.showSaveFilePicker=undefined;}catch(e2){}}})();</script>';
+    return /<\/body>/i.test(html) ? html.replace(/<\/body>/i, `${tag}</body>`) : html + tag;
+};
+
 const toLrc = (lines) => lines.map((line) => {
     const minutes = Math.floor(Math.max(0, line.startTime) / 60);
     const seconds = Math.max(0, line.startTime) - minutes * 60;
@@ -97,9 +107,10 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
     frame.setAttribute('allow', 'autoplay');
     // 只给脚本权限：页面拿不到宿主 origin，localStorage / IndexedDB 一律不可见；
     // 与宿主的交互全走 postMessage（jizura/editor-host.js）。
-    frame.setAttribute('sandbox', 'allow-scripts');
+    // allow-downloads 是导出要用的：没有它 Chromium 会把 <a download> 静默丢掉，文件根本不落盘。
+    frame.setAttribute('sandbox', 'allow-scripts allow-downloads');
     // 与渲染页同一条路：html 当字符串进 srcdoc，<base> 把 ./editor-host.js 指回 jizura/。
-    frame.srcdoc = withBase(editorHtml);
+    frame.srcdoc = withoutFilePicker(withBase(editorHtml));
     wrap.appendChild(frame);
 
     // 返回只走手势与 Esc，不放任何悬浮按钮：左右两侧边缘往内划都能关台，中间照常编辑。
