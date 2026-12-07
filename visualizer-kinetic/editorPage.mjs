@@ -13,6 +13,7 @@ import {
     applyExportPrefs,
     applyGlobalPrefs,
     globalPrefsEpoch,
+    isLiteHost,
     PREFS_KEYS,
     readExportPrefs,
     readKineticProjectMany,
@@ -26,6 +27,15 @@ import { editorHtml } from './editorPageHtml.mjs';
 const JIZURA_BASE = new URL('./jizura/', import.meta.url).href;
 const MOD_SOURCE = 'folia-kinetic';
 const HOST_SOURCE = 'jizura-editor-host';
+
+/** 当前导出落盘位置的可读名字（用户挑过文件夹就显示文件夹名，否则是相册 Movies/Folia）。 */
+const currentExportDirName = () => {
+    const bridge = (typeof window !== 'undefined') ? window.FoliaNative : null;
+    try {
+        const where = bridge && typeof bridge.exportDirWhere === 'function' ? String(bridge.exportDirWhere() || '') : '';
+        return where || 'Movies/Folia';
+    } catch { return 'Movies/Folia'; }
+};
 
 /** srcdoc 没有自己的地址，相对路径只能靠 <base> 指路。 */
 const withBase = (html) => {
@@ -67,6 +77,35 @@ const EXPORT_JS = [
     ' h.insertAdjacentElement("afterend",row);',
     ' lockBox=row.querySelector("input");lockBox.checked=prefs.lock!==false;',
     ' lockBox.addEventListener("change",function(){prefs.lock=!!lockBox.checked;var v=values();v.lock=prefs.lock;kpost({type:"export-prefs-set",prefs:v});});',
+    // 下面三行是安卓 Lite 壳才有的能力（选目录 / 抓播放缓存 / 缓存上限）；桌面上不显示。
+    ' if(window.__kNative){',
+    // 保存位置：默认相册 Movies/Folia，点了「选择文件夹」走系统目录选择器（决策权在用户）。
+    ' var dr=document.createElement("div");dr.id="__kExpDir";',
+    ' dr.style.cssText="margin:-4px 0 10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;";',
+    ' dr.innerHTML=\'<span>保存到</span><b id="__kExpDirName" style="font-weight:600;max-width:148px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Movies/Folia</b><button type="button" id="__kExpDirBtn" style="padding:3px 10px;border-radius:999px;border:1px solid rgba(255,255,255,.22);background:transparent;color:inherit;font:inherit;cursor:pointer;">选择文件夹</button>\';',
+    ' row.insertAdjacentElement("afterend",dr);',
+    ' var drBtn=dr.querySelector("#__kExpDirBtn");',
+    ' drBtn.addEventListener("click",function(){drBtn.textContent="选择中…";kpost({type:"pick-export-dir"});});',
+    // 音频：Lite 没有 <audio>，从手机里挑一首给导出用；壳拷进私有 audio/ 后这边重推。
+    ' var ar=document.createElement("div");ar.id="__kExpAudio";',
+    ' ar.style.cssText="margin:-4px 0 10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;";',
+    ' ar.innerHTML=\'<span>音频</span><b id="__kExpAudioName" style="font-weight:600;max-width:132px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">未载入</b><button type="button" id="__kGrabAudioBtn" style="padding:3px 10px;border-radius:999px;border:1px solid rgba(255,255,255,.22);background:transparent;color:inherit;font:inherit;cursor:pointer;">重新抓取</button>\';',
+    ' dr.insertAdjacentElement("afterend",ar);',
+    ' var grBtn=ar.querySelector("#__kGrabAudioBtn");',
+    ' grBtn.addEventListener("click",function(){grBtn.textContent="抓取中…";kpost({type:"grab-audio"});});',
+    // 听什么存什么：壳把正在听的那首搬进 audio/，按上限留着，超了淘汰最旧的。
+    ' var cr=document.createElement("div");cr.id="__kExpCache";',
+    ' cr.style.cssText="margin:-4px 0 10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;";',
+    ' cr.innerHTML=\'<span>歌曲缓存</span><b id="__kExpCacheUse" style="font-weight:600;">—</b><label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="__kExpCacheAuto" checked style="margin:0;">自动缓存</label><button type="button" id="__kExpCacheBtn" style="padding:3px 10px;border-radius:999px;border:1px solid rgba(255,255,255,.22);background:transparent;color:inherit;font:inherit;cursor:pointer;">1G</button>\';',
+    ' ar.insertAdjacentElement("afterend",cr);',
+    ' var crBtn=cr.querySelector("#__kExpCacheBtn");',
+    ' crBtn.addEventListener("click",function(){var lv=[512,1024,2048,5120];var i=lv.indexOf(window.__kCacheLimit||1024);var nxt=lv[(i+1)%lv.length];window.__kCacheLimit=nxt;kpost({type:"cache-limit",mb:nxt});});',
+    ' var crAuto=cr.querySelector("#__kExpCacheAuto");',
+    ' crAuto.addEventListener("change",function(){kpost({type:"cache-auto",on:!!crAuto.checked});});',
+    ' kpost({type:"cache-get"});',
+    ' kpost({type:"audio-get"});',
+    ' kpost({type:"export-dir-get"});',
+    ' }',
     ' return true;}',
     'var tries=0;(function boot(){if(mount())return;if(tries++<80)setTimeout(boot,150);})();',
     'document.addEventListener("change",function(e){var t=e.target;if(!t)return;var id=t.id||"";',
@@ -77,6 +116,7 @@ const EXPORT_JS = [
     'function stopWatch(){if(watch){clearInterval(watch);watch=null;}}',
     'function tick(){if(done)return;var box=pickBox();if(!box)return;',
     ' var bar=box.querySelector(".exp-bar"),txt=box.querySelector(".exp-text"),s=txt?String(txt.textContent||""):"";',
+    ' if(s!==window.__kLastTxt){window.__kLastTxt=s;}',
     // 「帧 4468/15491」是引擎逐帧在写的真进度，比宽度条可靠（复用的 DOM 里宽度可能一上来就是 100%）。
     ' var f=s.match(/帧\\s*(\\d+)\\s*\\/\\s*(\\d+)/),pct=-1,working=false;',
     ' if(f){var a=parseFloat(f[1]),b=parseFloat(f[2]);if(b>0){pct=a/b*100;working=true;}}',
@@ -88,6 +128,15 @@ const EXPORT_JS = [
     ' if(watch){clearInterval(watch);watch=null;}watch=setInterval(tick,250);}',
     'window.addEventListener("message",function(e){var d=e.data;if(!d||d.source!=="folia-kinetic")return;',
     ' if(d.type==="export-prefs"){prefs=d.prefs||prefs;if(lockBox)lockBox.checked=prefs.lock!==false;applyPrefs(prefs);return;}',
+    ' if(d.type==="export-dir"){var dn=document.getElementById("__kExpDirName");if(dn&&d.name)dn.textContent=String(d.name);',
+    '  var db=document.getElementById("__kExpDirBtn");if(db)db.textContent="选择文件夹";return;}',
+    ' if(d.type==="audio"){var an3=document.getElementById("__kExpAudioName");if(an3&&d.name)an3.textContent=String(d.name).replace(/^[0-9a-z]{8}\\s+/i,"").replace(/\\.(flac|mp3|m4a|wav|aac|ogg)$/i,"");',
+    '  var gb3=document.getElementById("__kGrabAudioBtn");if(gb3)gb3.textContent="重新抓取";return;}',
+    ' if(d.type==="cache"){window.__kCacheLimit=d.limitMb||1024;',
+    '  var cu=document.getElementById("__kExpCacheUse");if(cu){var mb=(d.bytes||0)/1048576;cu.textContent=(d.count||0)+" 首 · "+(mb>=1?mb.toFixed(0):mb.toFixed(1))+"MB"+(d.auto?" · 自动":" · 已关");}',
+    '  var cb=document.getElementById("__kExpCacheBtn");if(cb)cb.textContent=(d.limitMb>=1024?((d.limitMb/1024)+"G"):(d.limitMb+"M"));',
+    '  var ca2=document.getElementById("__kExpCacheAuto");if(ca2)ca2.checked=d.auto!==false;',
+    '  return;}',
     ' if(d.type==="export-name"){window.__kExpName=String(d.name||"");return;}',
     ' if(d.type==="export-now"){startWatch();var b=document.getElementById("eMP4")||document.getElementById("btnMP4");',
     '  if(!b){done=true;stopWatch();kpost({type:"export-failed"});return;}',
@@ -97,12 +146,87 @@ const EXPORT_JS = [
     '})();',
 ].join('');
 
-const withSaveBridge = (html) => {
+/**
+ * Lite（安卓壳）的导出落盘：沙箱 iframe 里 showSaveFilePicker 必抛 AbortError、<a download> 也没人接，
+ * 所以把 J.saveFile 的 MP4 那一路改成「分块交给壳」——parent 收到后调
+ * FoliaNative.beginExport / appendExport / finishExport，字节直接写进手机相册 Movies/Folia。
+ * 桌面端（Electron）不注入这一段，走原来的主进程保存框。
+ */
+const liteSaveScript = [
+    'window.__kLiteSave=true;',
+    'var liteSeq=0,litePending={};',
+    'window.addEventListener("message",function(e){var d=e.data;',
+    ' if(!d||d.source!=="folia-kinetic"||d.type!=="lite-ack")return;',
+    ' var r=litePending[d.id];if(!r)return;delete litePending[d.id];r(d);});',
+    'function liteCall(kind,payload){return new Promise(function(resolve){',
+    ' var id=++liteSeq;litePending[id]=resolve;',
+    ' try{parent.postMessage(Object.assign({source:"kinetic-page",type:"lite-save",kind:kind,id:id},payload||{}),"*");}',
+    ' catch(err){delete litePending[id];resolve({ok:false,error:"post-failed"});return;}',
+    ' setTimeout(function(){if(litePending[id]){delete litePending[id];resolve({ok:false,error:"timeout"});}},180000);});}',
+    'function liteB64(buf){var u8=new Uint8Array(buf),out="",CH=8192;',
+    ' for(var i=0;i<u8.length;i+=CH)out+=String.fromCharCode.apply(null,u8.subarray(i,i+CH));',
+    ' return btoa(out);}',
+    'function liteSaveBlob(name,blob){',
+    ' return liteCall("begin",{name:name}).then(function(r){',
+    '  if(!r.ok)throw new Error(r.error==="no-file"?"系统没建出文件（空间或相册权限）":"无法创建文件："+(r.error||""));',
+    '  var off=0,CH=2*1024*1024;',
+    '  function step(){',
+    '   if(off>=blob.size)return Promise.resolve();',
+    '   var part=blob.slice(off,Math.min(off+CH,blob.size));off+=CH;',
+    '   return part.arrayBuffer().then(function(buf){',
+    '    return liteCall("chunk",{b64:liteB64(buf)}).then(function(cr){',
+    '     if(!cr.ok)throw new Error("写入失败（存储空间不足？）");',
+    '     return step();});});}',
+    '  return step().then(function(){return liteCall("end",{});}).then(function(er){',
+    '   if(!er.ok)throw new Error("收尾失败："+(er.error||""));return er;});});}',
+    'var liteHooked=false;',
+    'function liteHook(){',
+    ' if(liteHooked||!window.J||typeof window.J.saveFile!=="function")return;',
+    ' if(!window.FoliaNative||typeof window.FoliaNative.beginExport!=="function"){liteHooked=true;return;}',
+    ' liteHooked=true;',
+    ' var orig=window.J.saveFile;',
+    ' window.J.saveFile=function(filename,data){',
+    '  var name=String(filename||"folia.mp4");',
+    '  if(!/\\.mp4$/i.test(name))return orig.call(window.J,filename,data);',
+    '  var blob=data instanceof Blob?data:new Blob([data]);',
+    '  return liteSaveBlob(name,blob).then(function(){return "saved";}).catch(function(err){',
+    '   try{parent.postMessage({source:"kinetic-page",type:"lite-save-failed",error:String(err&&err.message||err)},"*");}catch(e){}',
+    '   throw err;});};}',
+    'var liteTries=0;(function boot(){liteHook();if(!liteHooked&&liteTries++<80)setTimeout(boot,150);})();',
+].join('');
+
+/**
+ * 通用兜底：宿主没给保存能力时，退回浏览器原生下载。
+ * 只在 J.saveFile 缺失时补一个实现；宿主（Electron / 安卓壳）自带的保存不动。
+ */
+const webSaveFallbackScript = [
+    'function __kSaveBlob(name,blob){try{',
+    ' var a=document.createElement("a");var u=URL.createObjectURL(blob);',
+    ' a.href=u;a.download=String(name||"folia.mp4");a.rel="noopener";a.style.display="none";',
+    ' document.body.appendChild(a);a.click();',
+    ' setTimeout(function(){try{a.remove();URL.revokeObjectURL(u);}catch(e){}},8000);',
+    ' return true;}catch(e){return false;}}',
+    'var __kDlTries=0;',
+    'function __kDlHook(){var J=window.J;if(J){',
+    ' if(typeof J.saveFile!=="function"){J.saveFile=function(filename,data){',
+    '  var blob=(data&&typeof data.arrayBuffer==="function")?data:new Blob([data]);',
+    '  if(!__kSaveBlob(filename,blob))throw new Error("这个环境不支持直接下载");',
+    '  return "saved";}};',
+    ' return;}',
+    ' if(__kDlTries++<100)setTimeout(__kDlHook,150);}',
+    '__kDlHook();',
+].join('');
+
+const withSaveBridge = (html, lite = false) => {
     const tag = [
         '<script>(function(){',
         'try{Object.defineProperty(window,"showSaveFilePicker",{value:undefined,configurable:true,writable:true});}catch(e){try{window.showSaveFilePicker=undefined;}catch(e2){}}',
         'var waiting=null;',
         'var passing=false;',
+        // 这一段是独立 IIFE：kpost 必须自己再定义一份，
+        // 之前只写在后一个 IIFE（EXPORT_JS）里，这里一调用就 ReferenceError，
+        // preventDefault 已挡掉原生流程，于是点「导出 MP4」什么都不发生。
+        'function kpost(m){try{parent.postMessage(Object.assign({source:"kinetic-page"},m),"*");}catch(e){}}',
         'function tip(text){var d=document.getElementById("__kTip");if(!d){d=document.createElement("div");d.id="__kTip";d.style.cssText="position:fixed;z-index:2147483647;left:50%;top:14px;transform:translateX(-50%);background:rgba(20,20,22,.92);color:#fff;font:13px/1.6 system-ui,sans-serif;padding:8px 16px;border-radius:9px;box-shadow:0 6px 20px rgba(0,0,0,.35);pointer-events:none";document.body.appendChild(d);}d.textContent=text;}',
         'function untip(){var d=document.getElementById("__kTip");if(d)d.remove();}',
         'window.__kineticSaveTarget=null;',
@@ -139,18 +263,25 @@ const withSaveBridge = (html) => {
         '  var b=e.target&&e.target.closest?e.target.closest("#eMP4,#btnMP4"):null;',
         '  if(!b)return;',
         '  if(passing)return;',
-        '  if(document.body.innerText.indexOf("帧 ")>=0)return;',
+        // 只在「确实有一份在编码」时忽略这次点击：看可见的 .exp-box 里那句「帧 x/y」。
+        // 上游若没有 .exp-box（类名变了），退回整页找「帧 x/y」，宁可多拦一次也不排第二条。
+        '  var boxes=document.querySelectorAll(".exp-box"),busyBox=null;',
+        '  for(var bi=0;bi<boxes.length;bi++){var bx=boxes[bi];if(bx.hidden||!bx.offsetParent)continue;',
+        '   if(/帧\\s*\\d+\\s*\\/\\s*\\d+/.test(bx.textContent||"")){busyBox=bx;break;}}',
+        '  if(!busyBox&&!boxes.length&&document.body.innerText.indexOf("帧 ")>=0)busyBox=true;',
+        '  if(busyBox)return;',
         '  e.preventDefault();e.stopPropagation();',
         '  var proceed=function(p){',
         '    if(!p){try{parent.postMessage({source:"kinetic-page",type:"export-cancelled"},"*");}catch(e){}return;}',
         '    try{parent.postMessage({source:"kinetic-page",type:"export-start"},"*");}catch(e){}',
-        '    var go=function(){passing=true;try{b.click();}finally{passing=false;}};',
+        '    var go=function(){passing=true;try{b.click();}catch(er2){}finally{passing=false;}};',
         '    var needWait=function(){',
         '      if(window.__kAudioPending)return true;',
         '      var an=document.getElementById("audioName");',
         '      return !!(an&&an.textContent.indexOf("正在分析")>=0);',
         '    };',
-        '    if(!needWait()){go();return;}',
+        '    var nw=needWait();',
+        '    if(!nw){go();return;}',
         '    tip("正在准备歌曲音频，请稍候…");',
         '    var t0=Date.now();',
         '    var wait=function(){',
@@ -160,11 +291,15 @@ const withSaveBridge = (html) => {
         '    wait();',
         '  };',
         '  var auto=window.__kAutoPath;',
+        '  if(window.__kLiteSave===true){window.__kineticSaveTarget="lite";proceed("lite");return;}',
         '  if(auto){window.__kAutoPath=null;window.__kineticSaveTarget=auto;proceed(auto);return;}',
         '  var t=(window.__kExpName||(window.J&&J.ui&&J.ui.project&&(J.ui.project.title||""))||"jizura");',
         '  ask(String(t)+".mp4").then(proceed);',
         '},true);',
         '})();',
+        lite ? liteSaveScript : '',
+        webSaveFallbackScript,
+        `window.__kNative=${lite ? 'true' : 'false'}&&!!(window.FoliaNative&&window.FoliaNative.beginExport);`,
         EXPORT_JS,
         '</script>',
     ].join('');
@@ -239,8 +374,10 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
     // 与宿主的交互全走 postMessage（jizura/editor-host.js）。
     // allow-downloads 是导出要用的：没有它 Chromium 会把 <a download> 静默丢掉，文件根本不落盘。
     frame.setAttribute('sandbox', 'allow-scripts allow-downloads');
+    // Lite（安卓壳）：页面里没有保存框可弹，导出改成壳直接写手机相册（见 liteSaveScript）。
+    const liteSave = isLiteHost(folium) && typeof window.FoliaNative?.beginExport === 'function';
     // 与渲染页同一条路：html 当字符串进 srcdoc，<base> 把 ./editor-host.js 指回 jizura/。
-    frame.srcdoc = withSaveBridge(withBase(editorHtml));
+    frame.srcdoc = withSaveBridge(withBase(editorHtml), liteSave);
     wrap.appendChild(frame);
 
     // 返回只走手势与 Esc，不放任何悬浮按钮：左右两侧边缘往内划都能关台，中间照常编辑。
@@ -292,6 +429,41 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
         frame.contentWindow?.postMessage({ source: MOD_SOURCE, ...message }, '*');
     };
 
+    /*
+     * 壳的「选择音频」回来后从这里进：音频已经拷进私有 audio/，
+     * 这边把名字回灌给面板，并强制重推一次（audioSrcSent 清空），编辑台换掉旧音频。
+     */
+    if (typeof window !== 'undefined') {
+        window.__foliaAudioPicked = (raw) => {
+            let info = null;
+            try { info = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch { info = null; }
+            if (!info || !info.ok) {
+                const why = info && info.error ? String(info.error) : '未选择音频';
+                post({ type: 'audio', name: '' });
+                try { folium.ui?.toast?.(`音频没导进来：${why}`, { type: 'error' }); } catch { /* 忽略 */ }
+                return;
+            }
+            post({ type: 'audio', name: String(info.name || '') });
+            if (typeof info.count === 'number') {
+                post({ type: 'cache', count: info.count, bytes: info.bytes, limitMb: info.limitMb, auto: true });
+            }
+            audioSrcSent = '';
+            window.__kNativeAudioMissed = false;
+            exportWanted = true;
+            try { pushSongAudio(true); } catch (error) { console.warn('[kinetic] 重推音频失败', error); }
+        };
+    }
+    if (typeof window !== 'undefined') {
+        window.__foliaExportDirPicked = (raw) => {
+            let name = '';
+            try {
+                const info = typeof raw === 'string' ? JSON.parse(raw) : raw;
+                if (info && info.ok && info.name) name = String(info.name);
+            } catch (error) { name = ''; }
+            post({ type: 'export-dir', name: name || currentExportDirName() });
+        };
+    }
+
     /**
      * 把正在放的这首歌推进编辑台。
      * 编辑台拿不到音频时，导出的 MP4 只有画面没有声音（页面会提示「未载入音乐」）。
@@ -325,7 +497,57 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
             window.__kPushSrc = src;
             audioLog(`src=${src.slice(0, 60)}`);
         }
-        if (!src) return;
+        if (!src) {
+            // Lite：歌是汽水/别的播放器在放，WebView 里没有 <audio>。改从手机目录取一首：
+            // 壳的 audioExportInfo/audioExportChunk（Music/Folia 优先），拼成 File 塞给引擎。
+            const nativeAudio = window.FoliaNative;
+            if (!nativeAudio || typeof nativeAudio.audioExportInfo !== 'function') return;
+            if (audioFetching) return;
+            let info = '';
+            try { info = String(nativeAudio.audioExportInfo() || ''); } catch { info = ''; }
+            if (!info) {
+                if (window.__kNativeAudioMissed !== true) {
+                    window.__kNativeAudioMissed = true;
+                    audioLog('native: no file under Music/Folia');
+                }
+                return;
+            }
+            if (audioSrcSent === info) return;
+            audioFetching = true;
+            post({ type: 'audio-pending' });
+            try {
+                const parts = info.split('|');
+                const fileName = parts[1] || 'audio.mp3';
+                const total = Number(parts[2]) || 0;
+                const STEP = 512 * 1024;
+                const chunks = [];
+                for (let off = 0; off < total; off += STEP) {
+                    const b64 = String(nativeAudio.audioExportChunk(off, STEP) || '');
+                    if (!b64) break;
+                    const bin = atob(b64);
+                    const bytes = new Uint8Array(bin.length);
+                    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                    chunks.push(bytes);
+                }
+                if (!chunks.length) {
+                    audioLog('native: empty');
+                    post({ type: 'audio-failed' });
+                } else {
+                    const type = /\.wav$/i.test(fileName) ? 'audio/wav'
+                        : /\.flac$/i.test(fileName) ? 'audio/flac'
+                            : /\.(m4a|aac)$/i.test(fileName) ? 'audio/mp4' : 'audio/mpeg';
+                    post({ type: 'audio', name: fileName, blob: new Blob(chunks, { type }) });
+                    audioSrcSent = info;
+                    audioLog(`native: sent ${total}B ${fileName}`);
+                }
+            } catch (error) {
+                audioLog(`native error ${error && error.message ? error.message : error}`);
+                post({ type: 'audio-failed' });
+            } finally {
+                audioFetching = false;
+            }
+            return;
+        }
         if (!/^(folia-mod|file|blob|https?):/i.test(src)) return;
         let title = 'audio';
         try { title = folium.playback.getState().song?.title || 'audio'; } catch { /* 忽略 */ }
@@ -518,7 +740,9 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
                 return;
             }
             if (!ready) {
-                if (Date.now() - startedAt > 15000) {
+                // Lite 冷启动现装一份引擎要 20~40 秒（4.5MB 页面 + 字体），比桌面宽一截；
+                // 再叠上把歌的音频送进去、离线解码分析（几十 MB 的歌要十几秒），给到 100 秒。
+                if (Date.now() - startedAt > 100000) {
                     finishExport(false, 'not-ready');
                     return;
                 }
@@ -543,6 +767,13 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
                 // 整曲 4K/60 也到不了这个量级；留足余量，超时只是别让按钮永远转圈。
                 exportTimer = window.setTimeout(() => finishExport(false, 'timeout'), 20 * 60 * 1000);
             };
+            // Lite：落点由壳的 ExportSink 直接给（相册 Movies/Folia），没有 auto-save-path 这条 rpc，
+            // 问了也没人答，请求会一直挂着、按钮永远停在 1%。所以这里直接开跑，路径交给 lite 分支。
+            const liteSink = typeof window.FoliaNative?.beginExport === 'function';
+            if (liteSink) {
+                kick(null);
+                return;
+            }
             Promise.resolve()
                 .then(() => folium.rpc.call('auto-save-path', { name }))
                 .then((result) => kick(result && result.path))
@@ -560,10 +791,65 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
         channel = new BroadcastChannel('kinetic-project');
     }
 
+    /* ---- Lite：页面分块推上来的 MP4 字节 → 壳直接写进手机相册 ---- */
+    let liteHandle = null;
+    const onLiteSave = (data) => {
+        const reply = (payload) => post({ type: 'lite-ack', id: data.id, ...payload });
+        const native = window.FoliaNative;
+        try {
+            if (data.kind === 'begin') {
+                if (!native || typeof native.beginExport !== 'function') { reply({ ok: false, error: 'no-bridge' }); return; }
+                const handle = String(native.beginExport(String(data.name || 'folia.mp4')) || '0');
+                if (!handle || handle === '0') { reply({ ok: false, error: 'no-file' }); return; }
+                liteHandle = handle;
+                reply({ ok: true });
+                return;
+            }
+            if (data.kind === 'chunk') {
+                const ok = native && liteHandle ? Boolean(native.appendExport(Number(liteHandle), String(data.b64 || ''))) : false;
+                reply({ ok, error: ok ? undefined : 'write' });
+                return;
+            }
+            if (data.kind === 'end') {
+                const result = native && liteHandle ? String(native.finishExport(Number(liteHandle)) || '') : 'ERR:no-handle';
+                liteHandle = null;
+                if (result.indexOf('OK:') === 0) {
+                    const cut = result.lastIndexOf(':');
+                    const name = result.substring(3, cut);
+                    const bytes = Number(result.substring(cut + 1)) || 0;
+                    window.__foliaLiteExport = { name, bytes, at: Date.now() };
+                    reply({ ok: true, name, bytes });
+                } else {
+                    window.__foliaLiteError = { message: result, at: Date.now() };
+                    reply({ ok: false, error: result });
+                }
+                return;
+            }
+            if (data.kind === 'abort') {
+                if (native && liteHandle) native.abortExport(Number(liteHandle));
+                liteHandle = null;
+                reply({ ok: true });
+            }
+        } catch (error) {
+            console.warn('[kinetic] 写盘失败', error);
+            reply({ ok: false, error: String((error && error.message) || error) });
+        }
+    };
+
     const onMessage = (event) => {
         if (event.source !== frame.contentWindow) return;
         const data = event.data;
         if (!data) return;
+
+        // Lite 导出：页面把 MP4 分块推上来，这里交给壳（FoliaNative）直接写进相册。
+        if (data.source === 'kinetic-page' && data.type === 'lite-save') {
+            onLiteSave(data);
+            return;
+        }
+        if (data.source === 'kinetic-page' && data.type === 'lite-save-failed') {
+            window.__foliaLiteError = { message: String(data.error || 'error'), at: Date.now() };
+            return;
+        }
 
         // 编辑台点导出时先来要保存路径：交给 main 入口弹系统保存框，选好再开始编码。
         if (data.source === 'kinetic-page' && data.type === 'pick-path') {
@@ -582,9 +868,91 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
             post({ type: 'export-prefs', prefs: readExportPrefs() });
             return;
         }
+
+        // 保存位置：读当前目录名 / 弹系统的「选择文件夹」。
+        if (data.source === 'kinetic-page' && data.type === 'export-dir-get') {
+            post({ type: 'export-dir', name: currentExportDirName() });
+            return;
+        }
+        if (data.source === 'kinetic-page' && data.type === 'pick-export-dir') {
+            const bridge = (typeof window !== 'undefined') ? window.FoliaNative : null;
+            if (bridge && typeof bridge.pickExportDir === 'function') {
+                try { bridge.pickExportDir(); } catch (error) { console.warn('[kinetic] 选目录失败', error); }
+            } else {
+                post({ type: 'export-dir', name: currentExportDirName() });
+                try { folium.ui?.toast?.('这个外壳还不能选目录，先存到相册 Movies/Folia', { type: 'info' }); } catch { /* 忽略 */ }
+            }
+            return;
+        }
         if (data.source === 'kinetic-page' && data.type === 'export-prefs-set') {
             writeExportPrefs(data.prefs || {});
             post({ type: 'export-prefs', prefs: readExportPrefs() });
+            return;
+        }
+
+        // 音频：读当前那首 / 弹系统的「选择音频」（壳拷进私有 audio/ 后回调 __foliaAudioPicked）。
+        if (data.source === 'kinetic-page' && data.type === 'audio-get') {
+            const bridge = (typeof window !== 'undefined') ? window.FoliaNative : null;
+            let name = '';
+            try {
+                const info = bridge && typeof bridge.audioExportInfo === 'function' ? String(bridge.audioExportInfo() || '') : '';
+                if (info) name = info.split('|')[1] || '';
+            } catch { name = ''; }
+            post({ type: 'audio', name });
+            return;
+        }
+        if (data.source === 'kinetic-page' && data.type === 'grab-audio') {
+            const bridge = (typeof window !== 'undefined') ? window.FoliaNative : null;
+            if (bridge && typeof bridge.grabCachedAudio === 'function') {
+                try { bridge.grabCachedAudio(); } catch (error) { console.warn('[kinetic] 抓缓存失败', error); }
+            } else {
+                post({ type: 'audio', name: '' });
+                try { folium.ui?.toast?.('这个外壳还不能从播放缓存取歌', { type: 'info' }); } catch { /* 忽略 */ }
+            }
+            return;
+        }
+        if (data.source === 'kinetic-page' && data.type === 'cache-get') {
+            const bridge = (typeof window !== 'undefined') ? window.FoliaNative : null;
+            let st = null;
+            try {
+                st = bridge && typeof bridge.audioCacheStatus === 'function'
+                    ? JSON.parse(String(bridge.audioCacheStatus() || ''))
+                    : null;
+            } catch { st = null; }
+            if (st) post({ type: 'cache', count: st.count, bytes: st.bytes, limitMb: st.limitMb, auto: st.auto });
+            return;
+        }
+        if (data.source === 'kinetic-page' && data.type === 'cache-limit') {
+            const bridge = (typeof window !== 'undefined') ? window.FoliaNative : null;
+            let st = null;
+            try {
+                st = bridge && typeof bridge.setAudioCacheLimit === 'function'
+                    ? JSON.parse(String(bridge.setAudioCacheLimit(Number(data.mb) || 1024) || ''))
+                    : null;
+            } catch { st = null; }
+            if (st) post({ type: 'cache', count: st.count, bytes: st.bytes, limitMb: st.limitMb, auto: st.auto });
+            return;
+        }
+        if (data.source === 'kinetic-page' && data.type === 'cache-auto') {
+            const bridge = (typeof window !== 'undefined') ? window.FoliaNative : null;
+            let st = null;
+            try {
+                st = bridge && typeof bridge.setAutoAudioCache === 'function'
+                    ? JSON.parse(String(bridge.setAutoAudioCache(!!data.on) || ''))
+                    : null;
+            } catch { st = null; }
+            if (st) post({ type: 'cache', count: st.count, bytes: st.bytes, limitMb: st.limitMb, auto: st.auto });
+            else post({ type: 'cache', count: 0, bytes: 0, limitMb: 1024, auto: false });
+            return;
+        }
+        if (data.source === 'kinetic-page' && data.type === 'pick-audio') {
+            const bridge = (typeof window !== 'undefined') ? window.FoliaNative : null;
+            if (bridge && typeof bridge.pickAudioFile === 'function') {
+                try { bridge.pickAudioFile(); } catch (error) { console.warn('[kinetic] 选音频失败', error); }
+            } else {
+                post({ type: 'audio', name: '' });
+                try { folium.ui?.toast?.('这个外壳还不能选音频，请把歌拷进应用 audio 目录', { type: 'info' }); } catch { /* 忽略 */ }
+            }
             return;
         }
 

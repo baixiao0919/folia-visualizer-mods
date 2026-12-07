@@ -451,6 +451,180 @@ const installStageChip = (folium, wrap, ctx) => {
 
 
 /**
+ * Lite 舞台右下的第二枚：一键导出（挨着「一键生成」左边）。
+ *
+ * 桌面端有播放条那排按钮（progressButtons 注册表）可用，这里只在 Lite 挂；
+ * 点一次 = 后台借预热好的操作台点「导出 MP4」，编码进度读页面自己的「帧 X/Y」，
+ * 字节由壳的 ExportSink 直接写进手机 Movies/Folia —— 安卓 WebView 没有文件选择器，
+ * 页面里那条 showSaveFilePicker / <a download> 全是死路。
+ */
+const installStageExportChip = (folium, wrap) => {
+    const hasProgressRegistry = Boolean(folium?.registries?.progressButtons?.register);
+    if (!isLiteHost(folium) || hasProgressRegistry) return () => undefined;
+    const nativeBridge = (typeof window !== 'undefined') ? window.FoliaNative : null;
+    if (!nativeBridge || typeof nativeBridge.beginExport !== 'function') return () => undefined;
+
+    const ICON = (size, body) => `<svg aria-hidden="true" viewBox="0 0 24 24" width="${size}" height="${size}" `
+        + `fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
+    const ICON_DL = ICON(21, '<path d="M12 4.4v10.4"/><path d="M7.4 10.6L12 15.2l4.6-4.6"/><path d="M5.2 19.4h13.6"/>');
+    const ICON_OK = ICON(20, '<path d="M4.6 12.6l4.9 4.9L19.4 7.6"/>');
+    const ICON_FAIL = ICON(20, '<path d="M12 6.4v7.2"/><path d="M12 17.4v.2"/>');
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.dataset.chipState = 'idle';
+    btn.setAttribute('aria-label', '一键导出');
+    btn.style.cssText = [
+        // 落在「一键生成」正上方：它的提示气泡是往左上弹的，并排会压住字。
+        'position:absolute', 'right:10px', 'bottom:140px',
+        'width:46px', 'height:46px', 'padding:0', 'border:0', 'border-radius:999px',
+        'display:flex', 'align-items:center', 'justify-content:center',
+        'background:rgba(18,18,20,.46)', 'color:#fff',
+        'backdrop-filter:blur(12px)', '-webkit-backdrop-filter:blur(12px)',
+        'box-shadow:0 6px 18px rgba(0,0,0,.26)',
+        'font:600 12px/1 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif',
+        'font-variant-numeric:tabular-nums', 'letter-spacing:-.2px',
+        'pointer-events:auto', 'opacity:.34', 'transform:scale(1)',
+        'transition:opacity .35s ease, transform .12s ease',
+        'touch-action:manipulation', '-webkit-tap-highlight-color:transparent', 'cursor:pointer',
+    ].join(';');
+    btn.innerHTML = ICON_DL;
+    btn.title = '按当前设置导出 MP4，存到手机相册 Movies/Folia';
+
+    let dimTimer = null;
+    let resetTimer = null;
+
+    // 跟「一键生成」同一套显隐：单击舞台收起来、再单击回来。
+    // 只听自己页面上的指针手势，不查宿主节点、不认文案；底部一截留给迷你条和面板。
+    const CHROME_BOTTOM = 130;
+    let chromeVisible = true;
+    const idleOpacity = () => (btn.dataset.chipState === 'idle' ? '.34' : '1');
+    const applyChrome = () => {
+        if (!chromeVisible) {
+            btn.style.opacity = '0';
+            btn.style.pointerEvents = 'none';
+            return;
+        }
+        btn.style.pointerEvents = 'auto';
+        btn.style.opacity = idleOpacity();
+    };
+
+    /*
+     * 直接跟「一键生成」那枚同步：它在跟宿主单击收放，是这边唯一可信的显隐源。
+     * 自己再判一次手势会和它打架，所以只观察它的 style 变化。
+     */
+    const genChip = wrap.querySelector('button[aria-label="一键生成"]');
+    let chromeObserver = null;
+    if (genChip) {
+        chromeObserver = new MutationObserver(() => {
+            const hidden = Number(getComputedStyle(genChip).opacity) === 0;
+            if (hidden === !chromeVisible) return;
+            chromeVisible = !hidden;
+            applyChrome();
+        });
+        chromeObserver.observe(genChip, { attributes: true, attributeFilter: ['style'] });
+    }
+
+    const paint = (state, text) => {
+        btn.dataset.chipState = state;
+        btn.innerHTML = text ? String(text)
+            : state === 'ok' ? ICON_OK
+                : state === 'fail' ? ICON_FAIL
+                    : ICON_DL;
+        btn.style.opacity = chromeVisible ? idleOpacity() : '0';
+    };
+    const armDim = () => {
+        window.clearTimeout(dimTimer);
+        dimTimer = window.setTimeout(() => {
+            if (!chromeVisible) return;
+            if (btn.dataset.chipState === 'idle') btn.style.opacity = '.34';
+        }, 2600);
+    };
+
+    const run = () => {
+        if (btn.dataset.chipState === 'running') return;
+        window.clearTimeout(resetTimer);
+        window.__foliaLiteExport = null;
+        window.__foliaLiteError = null;
+        const started = runExportInBackground(folium, (percent) => {
+            const pct = Math.max(1, Math.min(100, Math.round(Number(percent) || 0)));
+            paint('running', `${pct}%`);
+        }, (ok) => {
+            paint(ok ? 'ok' : 'fail', ok ? '' : '');
+            if (!ok) btn.innerHTML = ICON_FAIL;
+            window.clearTimeout(resetTimer);
+            resetTimer = window.setTimeout(() => { paint('idle'); armDim(); }, 2400);
+        });
+        if (!started) {
+            // 操作台开着 / 已有一次在跑：按钮给一下就收，不排第二条。
+            paint('idle');
+            armDim();
+            return;
+        }
+        paint('running', '1%');
+    };
+
+    btn.addEventListener('pointerdown', (event) => { event.stopPropagation(); btn.style.transform = 'scale(.92)'; });
+    btn.addEventListener('pointerup', (event) => { event.stopPropagation(); btn.style.transform = 'scale(1)'; });
+    btn.addEventListener('pointercancel', () => { btn.style.transform = 'scale(1)'; });
+    btn.addEventListener('pointerleave', () => { btn.style.transform = 'scale(1)'; });
+    btn.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        btn.style.transform = 'scale(1)';
+        run();
+    });
+
+    /*
+     * 「点舞台 → 跟着收/回」的手势镜像，判定口径与「一键生成」一致：
+     * 没落在按钮上、没滑动、没长按、不在底部控制区，才算一次单击。
+     */
+    let tapOnChip = false;
+    let tapX = 0;
+    let tapY = 0;
+    let tapAt = 0;
+    let tapMoved = false;
+    const onDocDown = (event) => {
+        const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
+        tapOnChip = path.includes(btn);
+        tapX = event.clientX;
+        tapY = event.clientY;
+        tapAt = Date.now();
+        tapMoved = false;
+    };
+    const onDocMove = (event) => {
+        if (tapMoved) return;
+        if (Math.hypot(event.clientX - tapX, event.clientY - tapY) > 12) tapMoved = true;
+    };
+    const onDocUp = (event) => {
+        if (tapOnChip || tapMoved) return;
+        if (Date.now() - tapAt > 600) return;
+        const y = event.clientY;
+        if (y < 8) return;
+        if (y > window.innerHeight - CHROME_BOTTOM) return;
+        chromeVisible = !chromeVisible;
+        applyChrome();
+        if (!chromeVisible) armDim();
+    };
+    document.addEventListener('pointerdown', onDocDown, true);
+    document.addEventListener('pointermove', onDocMove, true);
+    document.addEventListener('pointerup', onDocUp, true);
+
+    armDim();
+    wrap.appendChild(btn);
+
+    return () => {
+        window.clearTimeout(dimTimer);
+        window.clearTimeout(resetTimer);
+        if (chromeObserver) chromeObserver.disconnect();
+        document.removeEventListener('pointerdown', onDocDown, true);
+        document.removeEventListener('pointermove', onDocMove, true);
+        document.removeEventListener('pointerup', onDocUp, true);
+        btn.remove();
+    };
+};
+
+/**
  * 预热着的那一份后台操作台：面板一打开就悄悄装到屏幕外，点按钮时只注歌词 + 点大按钮，
  * 不用每次再解析 4.5MB 的引擎（之前慢主要慢在装页面）。
  */
@@ -634,6 +808,12 @@ const runExportInBackground = (folium, onProgress, onDone) => {
     exportRunning = true;
 
     const startedAt = Date.now();
+    // Lite：手机上没有「选保存位置」，页面把字节交给壳（FoliaNative.beginExport…）直接写进相册。
+    const liteSink = isLiteHost(folium) && typeof window.FoliaNative?.beginExport === 'function';
+    if (liteSink) {
+        window.__foliaLiteExport = null;
+        window.__foliaLiteError = null;
+    }
     const entry = ensureWarmEditor(folium);
     entry.usedAt = startedAt;
     setWarmOpacity(entry, WARM_OPACITY_RUNNING);
@@ -663,6 +843,23 @@ const runExportInBackground = (folium, onProgress, onDone) => {
         // 文案比下载完成早几秒出现，所以这里等一小会儿再下结论，别把写好的片子判成失败。
         finishing = true;
         const check = (tries) => {
+            // Lite：没有 rpc「last-saved」，只认壳写盘回来的那一份（Bytes>1KB 且是这一轮之后写的）。
+            if (liteSink) {
+                const rec = window.__foliaLiteExport;
+                if (rec && Number(rec.bytes) > 1024 && Number(rec.at) >= startedAt - 1000) {
+                    settle(true, reason, rec.name);
+                    return;
+                }
+                const err = window.__foliaLiteError;
+                if (err && Number(err.at) >= startedAt - 1000) {
+                    settle(false, 'lite-write', null);
+                    return;
+                }
+                // 手机上写 100MB 级别的文件要几十秒：给两分钟，别把还在写的判成失败。
+                if (tries < 240) window.setTimeout(() => check(tries + 1), 500);
+                else settle(false, 'nofile', null);
+                return;
+            }
             Promise.resolve()
                 .then(() => folium.rpc.call('last-saved'))
                 .then((result) => {
@@ -692,6 +889,7 @@ const runExportInBackground = (folium, onProgress, onDone) => {
         if (exportProgressSink) exportProgressSink = null;
         exportRunning = false;
         window.__kineticExportRun.ok = ok;
+        window.__kineticExportRun.reason = reason || '';
         window.__kineticExportRun.ms = Date.now() - startedAt;
         if (savedPath) window.__kineticExportRun.path = savedPath;
         entry.usedAt = Date.now();
@@ -1125,6 +1323,8 @@ const mountKinetic = async (folium, container, ctx) => {
 
     // Lite 上没有播放条注册表：把「一键生成」放到舞台自己的容器里，省掉一路点进更多设置。
     disposers.push(installStageChip(folium, wrap, ctx));
+    // 同一排左边再挂一枚「一键导出」：手机上没有别的导出入口，这里点一次直接出 MP4。
+    disposers.push(installStageExportChip(folium, wrap));
 
     /** 推工程：内容签名变了才发（引擎每收到一条就重算一遍完整 plan）。 */
     const sendProject = (force = false) => {

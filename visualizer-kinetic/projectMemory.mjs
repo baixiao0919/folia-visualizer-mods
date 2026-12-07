@@ -20,12 +20,41 @@ let hostStorage = null;
 export const isLiteHost = (folium) => /lite/i.test(String(folium?.host?.folia || ''));
 
 /**
- * 只用宿主给的 `folium.storage`，不再往宿主 localStorage 写（`kinetic_lite:` 那套已删）。
+ * 优先用宿主给的 `folium.storage`。
  *
- * Lite 1.1.4 上 `folium.storage` 还是空桩，所以安卓端工程暂时存不住 —— 这是有意的取舍：
- * 维护者和 Lite 作者都要求别自己另起一套，等 Lite 把 `folium.storage` 补上就自动恢复。
+ * Lite 壳（com.foliacelite.app）上 `folium.storage` 一直是空桩，工程和勾选项就存不住，
+ * 每次重开都回默认 —— 这里退到壳自己的键值桥（FoliaNative.kv*），PC 端永远走不到这条分支。
  */
-export const resolveStorage = (folium) => folium?.storage || null;
+const nativeStorage = () => {
+    const nb = (typeof window !== 'undefined') ? window.FoliaNative : null;
+    if (!nb || typeof nb.kvGet !== 'function' || typeof nb.kvSet !== 'function') return null;
+    return {
+        async get(key) {
+            try {
+                const raw = nb.kvGet(String(key));
+                return raw ? JSON.parse(raw) : undefined;
+            } catch (e) { return undefined; }
+        },
+        async set(key, value) {
+            try { nb.kvSet(String(key), JSON.stringify(value)); } catch (e) { /* 存不下就算了，别拖垮界面 */ }
+        },
+        async delete(key) {
+            try { if (typeof nb.kvDelete === 'function') nb.kvDelete(String(key)); } catch (e) { /* 忽略 */ }
+        },
+        async keys() {
+            try { return JSON.parse((typeof nb.kvKeys === 'function' ? nb.kvKeys() : '[]') || '[]'); } catch (e) { return []; }
+        },
+    };
+};
+
+/**
+ * 谁能真正落盘就用谁。
+ *
+ * Lite 壳给的 `folium.storage` 是个空桩对象（truthy，但 set/get 什么也不做），
+ * 之前优先用它，结果工程和勾选项写完就没了，每次重开回默认。
+ * 所以：壳自己的键值桥（FoliaNative.kv*）能用就优先用它，桌面端没这个桥，自然落到 folium.storage。
+ */
+export const resolveStorage = (folium) => nativeStorage() || folium?.storage || null;
 /** 内存镜像：songKey -> { at, project }。 */
 let cache = {};
 /** 索引：songKey -> at（只用于启动时知道要读哪些键）。 */
