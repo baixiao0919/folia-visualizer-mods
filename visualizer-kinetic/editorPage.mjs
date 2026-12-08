@@ -196,6 +196,54 @@ const liteSaveScript = [
 ].join('');
 
 /**
+ * 桌面（Electron）的导出落盘：不再让页面发起 blob 下载、由主进程拦宿主会话，
+ * 改成「分块交给外层 → rpc → main 用 fs.promises 写到用户选好的路径」。
+ * 体验与原来一致：保存框在编码前弹一次，编完直接落盘，进度照走。
+ */
+const desktopSaveScript = [
+    'window.__kHostSave=true;',
+    'var hostSeq=0,hostPending={};',
+    'window.addEventListener("message",function(e){var d=e.data;',
+    ' if(!d||d.source!=="folia-kinetic"||d.type!=="host-save-ack")return;',
+    ' var r=hostPending[d.id];if(!r)return;delete hostPending[d.id];r(d);});',
+    'function hostCall(kind,payload){return new Promise(function(resolve){',
+    ' var id=++hostSeq;hostPending[id]=resolve;',
+    ' try{parent.postMessage(Object.assign({source:"kinetic-page",type:"host-save",kind:kind,id:id},payload||{}),"*");}',
+    ' catch(err){delete hostPending[id];resolve({ok:false,error:"post-failed"});return;}',
+    ' setTimeout(function(){if(hostPending[id]){delete hostPending[id];resolve({ok:false,error:"timeout"});}},180000);});}',
+    'function hostB64(buf){var u8=new Uint8Array(buf),out="",CH=8192;',
+    ' for(var i=0;i<u8.length;i+=CH)out+=String.fromCharCode.apply(null,u8.subarray(i,i+CH));',
+    ' return btoa(out);}',
+    'function hostSaveBlob(name,blob){',
+    ' return hostCall("begin",{name:name}).then(function(r){',
+    '  if(!r.ok){if(r.error==="cancelled")throw new Error("已取消保存");throw new Error("无法创建文件："+(r.error||""));}',
+    '  var off=0,CH=2*1024*1024;',
+    '  function step(){',
+    '   if(off>=blob.size)return Promise.resolve();',
+    '   var part=blob.slice(off,Math.min(off+CH,blob.size));off+=CH;',
+    '   return part.arrayBuffer().then(function(buf){',
+    '    return hostCall("chunk",{b64:hostB64(buf)}).then(function(cr){',
+    '     if(!cr.ok)throw new Error("写入失败（磁盘空间或权限）");',
+    '     return step();});});}',
+    '  return step().then(function(){return hostCall("end",{});}).then(function(er){',
+    '   if(!er.ok)throw new Error("收尾失败："+(er.error||""));return er;});});}',
+    'var hostHooked=false;',
+    'function hostHook(){',
+    ' if(hostHooked||!window.J||typeof window.J.saveFile!=="function")return;',
+    ' hostHooked=true;',
+    ' var orig=window.J.saveFile;',
+    ' window.J.saveFile=function(filename,data){',
+    '  var name=String(filename||"folia.mp4");',
+    '  if(!/\\.(mp4|zip|wav)$/i.test(name))return orig.call(window.J,filename,data);',
+    '  var blob=data instanceof Blob?data:new Blob([data]);',
+    '  return hostSaveBlob(name,blob).then(function(){return "saved";}).catch(function(err){',
+    '   try{parent.postMessage({source:"kinetic-page",type:"host-save-failed",error:String(err&&err.message||err)},"*");',
+    '        parent.postMessage({source:"kinetic-page",type:"export-failed"},"*");}catch(e){}',
+    '   throw err;});};}',
+    'var hostTries=0;(function boot(){hostHook();if(!hostHooked&&hostTries++<80)setTimeout(boot,150);})();',
+].join('');
+
+/**
  * 通用兜底：宿主没给保存能力时，退回浏览器原生下载。
  * 只在 J.saveFile 缺失时补一个实现；宿主（Electron / 安卓壳）自带的保存不动。
  */
@@ -297,7 +345,7 @@ const withSaveBridge = (html, lite = false) => {
         '  ask(String(t)+".mp4").then(proceed);',
         '},true);',
         '})();',
-        lite ? liteSaveScript : '',
+        lite ? liteSaveScript : desktopSaveScript,
         webSaveFallbackScript,
         `window.__kNative=${lite ? 'true' : 'false'}&&!!(window.FoliaNative&&window.FoliaNative.beginExport);`,
         EXPORT_JS,
@@ -836,10 +884,73 @@ export const mountEditorOverlay = (folium, container, options = {}) => {
         }
     };
 
+    /* ---- 桌面：页面分块推上来的编码结果 → rpc → main 流式写盘 ---- */
+    let hostToken = null;
+    const onHostSave = (data) => {
+        const reply = (payload) => post({ type: 'host-save-ack', id: data.id, ...payload });
+        try {
+            if (data.kind === 'begin') {
+                hostToken = `kinetic-${Date.now()}`;
+                Promise.resolve()
+                    .then(() => folium.rpc.call('export-open', { id: hostToken, name: data.name }))
+                    .then((result) => {
+                        if (result && result.ok) {
+                            reply({ ok: true, path: result.path });
+                            return;
+                        }
+                        reply({ ok: false, error: (result && result.error) || 'open-failed' });
+                    })
+                    .catch((error) => reply({ ok: false, error: String((error && error.message) || error) }));
+                return;
+            }
+            if (data.kind === 'chunk') {
+                Promise.resolve()
+                    .then(() => folium.rpc.call('export-write', { id: hostToken, b64: data.b64 }))
+                    .then((result) => reply({ ok: Boolean(result && result.ok), error: result && result.error }))
+                    .catch((error) => reply({ ok: false, error: String((error && error.message) || error) }));
+                return;
+            }
+            if (data.kind === 'end') {
+                Promise.resolve()
+                    .then(() => folium.rpc.call('export-end', { id: hostToken }))
+                    .then((result) => {
+                        if (result && result.ok) {
+                            reply({ ok: true, path: result.path, name: result.name, bytes: result.size });
+                            return;
+                        }
+                        reply({ ok: false, error: (result && result.error) || 'end-failed' });
+                    })
+                    .catch((error) => reply({ ok: false, error: String((error && error.message) || error) }))
+                    .then(() => { hostToken = null; });
+                return;
+            }
+            if (data.kind === 'abort') {
+                Promise.resolve()
+                    .then(() => folium.rpc.call('export-abort', { id: hostToken || '' }))
+                    .then(() => reply({ ok: true }))
+                    .catch(() => reply({ ok: true }))
+                    .then(() => { hostToken = null; });
+            }
+        } catch (error) {
+            console.warn('[kinetic] 导出写盘失败', error);
+            reply({ ok: false, error: String((error && error.message) || error) });
+        }
+    };
+
     const onMessage = (event) => {
         if (event.source !== frame.contentWindow) return;
         const data = event.data;
         if (!data) return;
+
+        // 桌面导出：页面把编码结果分块推上来，这里转给 main 流式写到已选路径。
+        if (data.source === 'kinetic-page' && data.type === 'host-save') {
+            onHostSave(data);
+            return;
+        }
+        if (data.source === 'kinetic-page' && data.type === 'host-save-failed') {
+            console.warn('[kinetic] 导出写盘失败：', String(data.error || 'error'));
+            return;
+        }
 
         // Lite 导出：页面把 MP4 分块推上来，这里交给壳（FoliaNative）直接写进相册。
         if (data.source === 'kinetic-page' && data.type === 'lite-save') {

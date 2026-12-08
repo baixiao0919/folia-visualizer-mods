@@ -870,7 +870,8 @@ const runExportInBackground = (folium, onProgress, onDone) => {
                         settle(true, reason, result.path);
                         return;
                     }
-                    if (tries < 30) window.setTimeout(() => check(tries + 1), 500);
+                    // 分片要交完才落盘：给到 30 秒，别把还在写的片子判成失败。
+                    if (tries < 60) window.setTimeout(() => check(tries + 1), 500);
                     else settle(false, 'nofile', null);
                 })
                 .catch(() => {
@@ -974,15 +975,43 @@ const installOmakaseChip = (folium) => {
                 // 按钮就掉到下一行、看着偏出胶囊。脱流后槽宽度不变，MV 和时间也不动。
                 const hostEl = (container.getRootNode && container.getRootNode().host) || container;
                 const parentSlot = hostEl.parentElement;
-                if (parentSlot && window.getComputedStyle(parentSlot).position === 'static') {
-                    parentSlot.style.position = 'relative';
-                }
+                // 不改宿主插槽的定位：插槽是 static 时，我们这层用 fixed 贴到锚点旁边（相对视口算坐标）；
+                // 插槽自己已经定位（relative/absolute）时照旧用 absolute + 槽内差分，效果完全一样。
+                const slotAnchored = !parentSlot || window.getComputedStyle(parentSlot).position !== 'static';
+                // fixed 元素若落在有 transform 的祖先里，坐标基准是那个祖先，仍按槽内差分算才不会偏。
+                // `position: fixed` 的包含块不是视口，而是最近一个带 transform / filter /
+                // backdrop-filter / perspective 的祖先的 padding box。播放胶囊就是 backdrop-blur-xl，
+                // 照视口写 left/top，按钮会被整块推出屏幕，看着就是“按钮消失了”。
+                let fixedOriginX = 0;
+                let fixedOriginY = 0;
+                const measureFixedOrigin = () => {
+                    fixedOriginX = 0;
+                    fixedOriginY = 0;
+                    if (slotAnchored || !parentSlot) return;
+                    let walk = parentSlot.parentElement;
+                    while (walk && walk !== document.body && walk !== document.documentElement) {
+                        const cs = window.getComputedStyle(walk);
+                        const wc = cs.willChange || '';
+                        const isRoot = (cs.transform && cs.transform !== 'none')
+                            || (cs.filter && cs.filter !== 'none')
+                            || (cs.backdropFilter && cs.backdropFilter !== 'none')
+                            || (cs.perspective && cs.perspective !== 'none')
+                            || /transform|filter|perspective/.test(wc);
+                        if (isRoot) {
+                            const box = walk.getBoundingClientRect();
+                            fixedOriginX = box.left + (parseFloat(cs.borderLeftWidth) || 0);
+                            fixedOriginY = box.top + (parseFloat(cs.borderTopWidth) || 0);
+                            return;
+                        }
+                        walk = walk.parentElement;
+                    }
+                };
                 // 以槽里那颗 MV 按钮为锚点算坐标，不用 top:50%：
                 // 槽被宿主拉高（窄窗口/进度行展开）时，50% 会把按钮顶到图标行下面，转圈就像“跑了”。
                 const anchor = parentSlot
                     ? [...parentSlot.children].find((el) => el !== hostEl) || null
                     : null;
-                hostEl.style.cssText = 'position:absolute;display:block;width:22px;height:22px;margin:0;pointer-events:auto;';
+                hostEl.style.cssText = `position:${slotAnchored ? 'absolute' : 'fixed'};display:block;width:22px;height:22px;margin:0;pointer-events:auto;`;
 
                 /* ---- 一键导出：落在「一键生成」正上方，同尺寸；不塞进宿主槽（槽会裁掉向上的部分） ---- */
                 const EXPORT_ICON = '<svg aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4.2v8.6"/><path d="M8.6 9.6L12 13l3.4-3.4"/><path d="M5.2 15.4v3.1c0 .8.6 1.4 1.4 1.4h10.8c.8 0 1.4-.6 1.4-1.4v-3.1"/></svg>';
@@ -1096,15 +1125,19 @@ const installOmakaseChip = (folium) => {
                     // 锚点每次现取：宿主可能把 MV 摘掉再挂回来，拿旧引用会量到 0 尺寸。
                     const anchorNow = [...parentSlot.children]
                         .find((el) => el !== hostEl && el.getBoundingClientRect().width > 0) || null;
+                    // 槽已定位时用 absolute + 槽内差分；槽是 static 时用 fixed + 视口坐标，
+                    // 但 fixed 的包含块未必是视口（见 measureFixedOrigin），坐标要先挪到那个原点。
+                    const local = slotAnchored;
+                    measureFixedOrigin();
                     if (!anchorNow) {
-                        hostEl.style.left = `${Math.max(0, slotRect.width - 24)}px`;
-                        hostEl.style.top = `${Math.max(0, (slotRect.height - 22) / 2)}px`;
+                        hostEl.style.left = `${local ? Math.max(0, slotRect.width - 24) : Math.max(0, slotRect.right - 24 - fixedOriginX)}px`;
+                        hostEl.style.top = `${local ? Math.max(0, (slotRect.height - 22) / 2) : Math.max(0, slotRect.top + (slotRect.height - 22) / 2 - fixedOriginY)}px`;
                         return;
                     }
                     const anchorRect = anchorNow.getBoundingClientRect();
                     if (!anchorRect.width || !anchorRect.height) return;
-                    hostEl.style.left = `${anchorRect.right - slotRect.left + 1}px`;
-                    hostEl.style.top = `${anchorRect.top - slotRect.top + (anchorRect.height - 22) / 2}px`;
+                    hostEl.style.left = `${local ? anchorRect.right - slotRect.left + 1 : anchorRect.right + 1 - fixedOriginX}px`;
+                    hostEl.style.top = `${local ? anchorRect.top - slotRect.top + (anchorRect.height - 22) / 2 : anchorRect.top + (anchorRect.height - 22) / 2 - fixedOriginY}px`;
                 };
                 place();
                 // 胶囊展开是一段缩放动画：mount 时量到的 rect 还带 transform，

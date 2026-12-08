@@ -3,28 +3,22 @@
 //
 // 操作台在 sandbox iframe 里，showSaveFilePicker 必抛 SecurityError，所以页面把
 // 「保存到文件」那条路关掉，并在点「导出 MP4」时先向这里要一个路径（rpc: pick-save-path）。
-// 用户选好之后记下来；等编码结束、页面发起 <a download> 时，will-download 直接
-// setSavePath 到那个路径，不再弹第二次框，也不拦下载（拦下来再放行会把 blob 下载取消）。
+// 用户选好之后记下来；编码期间 client 把字节分片交上来（rpc: export-write），
+// 这里用流式写直接落到那个路径 —— 不碰宿主的下载会话，也不在内存里攒整个文件。
 
 'use strict';
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { app, dialog, BrowserWindow, session } = require('electron');
+const { app, dialog, BrowserWindow } = require('electron');
+
+const fsp = fs.promises;
 
 /** 编辑台会导出的三种文件。 */
 const EXPORT_FILE = /\.(mp4|zip|wav)$/i;
 
-/** 选好路径后多久没等到下载就作废（编码中途取消 / 失败时会剩下）。 */
+/** 选好路径后多久没等到写入就作废（编码中途取消 / 失败时会剩下）。 */
 const PENDING_TTL_MS = 30 * 60 * 1000;
-
-let logPath = null;
-const trace = (message) => {
-    try {
-        if (!logPath) logPath = path.join(app.getPath('userData'), 'kinetic-export.log');
-        fs.appendFileSync(logPath, `[${new Date().toISOString()}] ${message}\n`);
-    } catch { /* 日志失败不影响导出 */ }
-};
 
 const filtersFor = (ext) => {
     if (ext === '.mp4') return [{ name: 'MP4 视频', extensions: ['mp4'] }];
@@ -32,6 +26,8 @@ const filtersFor = (ext) => {
     if (ext === '.wav') return [{ name: 'WAV 音频', extensions: ['wav'] }];
     return [];
 };
+
+const exists = (file) => fsp.access(file).then(() => true).catch(() => false);
 
 /** @param {import('../folium').FoliumMainApi} api */
 module.exports = function activate(api) {
@@ -42,21 +38,33 @@ module.exports = function activate(api) {
         } catch { /* 忽略 */ }
     };
 
-    /** 上一次存到哪，下次保存框从这里开始。 */
+    /** 上次存到哪，下次保存框从这里开始。记在模组自己的数据目录里，不写 userData 根。 */
+    const dirFile = () => {
+        try { return path.join(api.storage.paths.data, 'last-export-dir.json'); } catch { return null; }
+    };
     let lastDir = null;
-    /** 用户已经选好、还没等来下载的落点。 */
+    let dirLoaded = false;
+    const loadDir = async () => {
+        if (dirLoaded) return;
+        dirLoaded = true;
+        const file = dirFile();
+        if (!file) return;
+        try {
+            const kept = String(JSON.parse(await fsp.readFile(file, 'utf8')).dir || '');
+            if (kept && await exists(kept)) lastDir = kept;
+        } catch { /* 还没有记录，第一次会落到视频目录 */ }
+    };
+    const rememberDir = async (dir) => {
+        const file = dirFile();
+        if (!file) return;
+        try { await fsp.writeFile(file, JSON.stringify({ dir })); } catch { /* 记不住就每次回到视频目录 */ }
+    };
+    loadDir();
+
+    /** 用户已经选好、还没等来写的落点。 */
     let pending = null;
     /** 最近一次真写成功的文件：模组用它核对「完成」是不是真的。 */
     let lastSaved = null;
-
-    const dirFile = () => path.join(app.getPath('userData'), 'kinetic-export-dir.txt');
-    const rememberDir = (dir) => {
-        try { fs.writeFileSync(dirFile(), dir); } catch { /* 记不住就每次回到视频目录 */ }
-    };
-    try {
-        const kept = fs.readFileSync(dirFile(), 'utf8').trim();
-        if (kept && fs.existsSync(kept)) lastDir = kept;
-    } catch { /* 还没有记录 */ }
 
     const pickOwner = () => {
         const windows = BrowserWindow.getAllWindows().filter((w) => w && !w.isDestroyed());
@@ -64,37 +72,41 @@ module.exports = function activate(api) {
     };
 
     // 页面拿不到歌名时会退回 jizura.mp4，直接回车就把上一部片覆盖掉。默认名先让开已存在的文件。
-    const uniqueIn = (dir, fileName) => {
+    const uniqueIn = async (dir, fileName) => {
         const extension = path.extname(fileName);
         const base = path.basename(fileName, extension);
         let candidate = path.join(dir, fileName);
-        for (let i = 2; fs.existsSync(candidate) && i < 500; i += 1) {
+        for (let i = 2; await exists(candidate) && i < 500; i += 1) {
             candidate = path.join(dir, `${base} (${i})${extension}`);
         }
         return candidate;
     };
 
+    const fresh = (ext) => pending && Date.now() - pending.at <= PENDING_TTL_MS && pending.ext === ext;
+
     /** 播放条上的「一键导出」走这条：直接落到上次的目录，不打断用户。 */
     api.rpc.handle('auto-save-path', async (payload) => {
+        await loadDir();
         const name = (payload && typeof payload.name === 'string' && payload.name.trim()) || 'jizura.mp4';
         const ext = path.extname(name).toLowerCase() || '.mp4';
         let target = null;
         try {
-            target = uniqueIn(lastDir || app.getPath('videos'), name);
+            target = await uniqueIn(lastDir || app.getPath('videos'), name);
         } catch { return { path: null }; }
         pending = { path: target, at: Date.now(), ext };
-        trace(`auto: ${target}`);
+        log('info', `导出落点（直接保存）：${target}`);
         return { path: target };
     });
 
     api.rpc.handle('last-saved', async () => lastSaved);
 
     api.rpc.handle('pick-save-path', async (payload) => {
+        await loadDir();
         const name = (payload && typeof payload.name === 'string' && payload.name.trim()) || 'jizura.mp4';
         const ext = path.extname(name).toLowerCase() || '.mp4';
         let defaultPath = name;
         try {
-            defaultPath = uniqueIn(lastDir || app.getPath('videos'), name);
+            defaultPath = await uniqueIn(lastDir || app.getPath('videos'), name);
         } catch { defaultPath = name; }
 
         const result = await dialog.showSaveDialog(pickOwner(), {
@@ -104,55 +116,119 @@ module.exports = function activate(api) {
             properties: ['showOverwriteConfirmation', 'createDirectory'],
         });
         if (result.canceled || !result.filePath) {
-            trace('pick: cancelled');
+            log('info', '保存框取消');
             return { path: null };
         }
         lastDir = path.dirname(result.filePath);
+        await rememberDir(lastDir);
         pending = { path: result.filePath, at: Date.now(), ext };
-        trace(`pick: ${result.filePath}`);
+        log('info', `导出落点（选择保存）：${result.filePath}`);
         return { path: result.filePath };
     });
 
-    session.defaultSession.on('will-download', (event, item) => {
-        let url = '';
-        try { url = item.getURL() || ''; } catch { url = ''; }
-        if (!url.startsWith('blob:')) return;          // 只碰编辑台自己 createObjectURL 出来的
+    /* ---- 分片落盘：编码结果由 client 一段段交上来，这里流式写 ---- */
 
-        let filename = '';
-        try { filename = item.getFilename() || ''; } catch { filename = ''; }
-        if (!EXPORT_FILE.test(filename)) return;
+    /** 当前正在写的文件；同一时间只允许一个导出（和播放条按钮一致）。 */
+    let sink = null;
 
-        if (pending && Date.now() - pending.at <= PENDING_TTL_MS && pending.ext === path.extname(filename).toLowerCase()) {
-            // 路径早就选好了：直接写到那儿，不再弹框。
-            item.setSavePath(pending.path);
-            trace(`save direct: ${pending.path}`);
-            pending = null;
-        } else {
-            // 没有登记路径（别的入口或旧流程）：退回系统保存框，默认落到视频目录。
-            pending = null;
-            const ext = path.extname(filename).toLowerCase();
-            try {
-                item.setSaveDialogOptions({
-                    title: '保存导出的文件',
-                    defaultPath: uniqueIn(lastDir || app.getPath('videos'), filename),
-                    filters: filtersFor(ext),
-                });
-            } catch { /* 老版本没有这个方法就交给默认保存框 */ }
-            trace(`will-download (ask) name=${filename}`);
+    const closeSink = async (remove) => {
+        const current = sink;
+        sink = null;
+        if (!current) return null;
+        try { await current.handle.close(); } catch { /* 已经关了 */ }
+        if (remove) {
+            try { await fsp.unlink(current.path); } catch { /* 没写成就没有文件 */ }
         }
+        return current;
+    };
 
-        item.once('done', (_event, state) => {
-            let saved = '';
-            try { saved = item.getSavePath(); } catch { saved = ''; }
-            trace(`done state=${state} saved=${saved}`);
-            if (state === 'completed' && saved) {
-                lastDir = path.dirname(saved);
-                rememberDir(lastDir);
-                try { lastSaved = { path: saved, size: fs.statSync(saved).size, at: Date.now() }; } catch { lastSaved = { path: saved, size: 0, at: Date.now() }; }
-            }
-            if (state === 'completed') log('info', '导出写入', saved);
+    /** 没有登记过落点（旧版操作台直接下载）：这里补一次保存框，行为与旧流程一致。 */
+    const askForTarget = async (name, ext) => {
+        await loadDir();
+        let defaultPath = name;
+        try { defaultPath = await uniqueIn(lastDir || app.getPath('videos'), name); } catch { defaultPath = name; }
+        const result = await dialog.showSaveDialog(pickOwner(), {
+            title: '保存导出的文件',
+            defaultPath,
+            filters: filtersFor(ext),
+            properties: ['showOverwriteConfirmation', 'createDirectory'],
         });
+        if (result.canceled || !result.filePath) return null;
+        lastDir = path.dirname(result.filePath);
+        await rememberDir(lastDir);
+        return result.filePath;
+    };
+
+    api.rpc.handle('export-open', async (payload) => {
+        const name = (payload && typeof payload.name === 'string' && payload.name.trim()) || 'jizura.mp4';
+        const ext = path.extname(name).toLowerCase() || '.mp4';
+        if (!EXPORT_FILE.test(name)) return { ok: false, error: 'unsupported-type' };
+
+        await closeSink(true);
+        let target = fresh(ext) ? pending.path : null;
+        if (!target) target = await askForTarget(path.basename(name), ext);
+        if (!target) return { ok: false, error: 'cancelled' };
+
+        try {
+            const handle = await fsp.open(target, 'w');
+            sink = {
+                id: String((payload && payload.id) || ''),
+                path: target,
+                handle,
+                bytes: 0,
+                name: path.basename(target),
+            };
+            pending = null;
+            log('info', `导出开始：${target}`);
+            return { ok: true, path: target, name: sink.name };
+        } catch (error) {
+            log('warn', '导出打不开文件', error);
+            return { ok: false, error: String((error && error.message) || error) };
+        }
     });
+
+    api.rpc.handle('export-write', async (payload) => {
+        if (!sink || !payload || String(payload.id || '') !== sink.id) return { ok: false, error: 'no-sink' };
+        const b64 = String(payload.b64 || '');
+        if (!b64) return { ok: true };
+        try {
+            const buf = Buffer.from(b64, 'base64');
+            await sink.handle.write(buf);
+            sink.bytes += buf.length;
+            return { ok: true, bytes: sink.bytes };
+        } catch (error) {
+            log('warn', '导出写盘失败', error);
+            await closeSink(true);
+            return { ok: false, error: String((error && error.message) || error) };
+        }
+    });
+
+    api.rpc.handle('export-end', async (payload) => {
+        if (!sink || !payload || String(payload.id || '') !== sink.id) return { ok: false, error: 'no-sink' };
+        const current = await closeSink(false);
+        if (!current) return { ok: false, error: 'no-sink' };
+        let size = current.bytes;
+        try { size = (await fsp.stat(current.path)).size; } catch { /* 用累加的字节数 */ }
+        lastSaved = { path: current.path, size, at: Date.now() };
+        lastDir = path.dirname(current.path);
+        await rememberDir(lastDir);
+        log('info', `导出写入 ${current.path}（${size} 字节）`);
+        return { ok: true, path: current.path, name: current.name, size };
+    });
+
+    api.rpc.handle('export-abort', async (payload) => {
+        if (sink && payload && String(payload.id || '') && String(payload.id) !== sink.id) {
+            return { ok: false, error: 'no-sink' };
+        }
+        const current = await closeSink(true);
+        log('info', current ? `导出取消，已丢弃 ${current.path}` : '导出取消');
+        return { ok: true };
+    });
+
+    /* 模组停用 / 重载：把没写完的文件收掉，别留半截。 */
+    if (typeof api.onDispose === 'function') {
+        api.onDispose(() => { closeSink(true); });
+    }
 
     log('info', `visualizer-kinetic ${api.manifest.version}：导出先选路径，编完直接落盘`);
 };
