@@ -975,31 +975,12 @@ const installOmakaseChip = (folium) => {
                 // 按钮就掉到下一行、看着偏出胶囊。脱流后槽宽度不变，MV 和时间也不动。
                 const hostEl = (container.getRootNode && container.getRootNode().host) || container;
                 const parentSlot = hostEl.parentElement;
-                // 不改宿主插槽的定位，也不把这一层设成 fixed：fixed 的包含块是视口（或某个带
-                // backdrop-filter 的祖先），胶囊一移动就得追着重量，看着就是“浮在外面”。
-                // 改成 absolute：包含块取最近一个已定位的祖先（播放胶囊自己是 relative），
-                // 坐标按它的 padding box 换算。宿主挪胶囊时按钮跟着一起走，和槽里的 MV 一样钉死。
-                const findPosRoot = () => {
-                    let walk = parentSlot;
-                    while (walk && walk !== document.body && walk !== document.documentElement) {
-                        if (window.getComputedStyle(walk).position !== 'static') return walk;
-                        walk = walk.parentElement;
-                    }
-                    return document.documentElement;
-                };
-                const posRoot = parentSlot ? findPosRoot() : null;
-                let rootOriginX = 0;
-                let rootOriginY = 0;
-                const measureRootOrigin = () => {
-                    rootOriginX = 0;
-                    rootOriginY = 0;
-                    if (!posRoot || posRoot === document.documentElement) return;
-                    const cs = window.getComputedStyle(posRoot);
-                    const box = posRoot.getBoundingClientRect();
-                    // absolute 的 left/top 相对 padding box，先减掉边框宽度。
-                    rootOriginX = box.left + (parseFloat(cs.borderLeftWidth) || 0);
-                    rootOriginY = box.top + (parseFloat(cs.borderTopWidth) || 0);
-                };
+                // 钉在槽里：把槽标一次 relative，按钮改用槽内坐标绝对定位（和 1.1.2 同一套）。
+                // 槽保持 static 时 absolute 的包含块只能落到播放胶囊（带 backdrop-blur + overflow:hidden），
+                // 坐标得每帧追胶囊动画，和 MV 之间始终差一帧，也会掉到上面那排控制行去。
+                // 这里只写这一条 style，不动槽的宽高与其它属性，卸载时还原原样。
+                const slotPosPatched = !!(parentSlot && window.getComputedStyle(parentSlot).position === 'static');
+                if (slotPosPatched) parentSlot.style.position = 'relative';
                 // 以槽里那颗 MV 按钮为锚点算坐标，不用 top:50%：
                 // 槽被宿主拉高（窄窗口/进度行展开）时，50% 会把按钮顶到图标行下面，转圈就像“跑了”。
                 const anchor = parentSlot
@@ -1007,7 +988,7 @@ const installOmakaseChip = (folium) => {
                     : null;
                 hostEl.style.cssText = 'position:absolute;display:block;width:22px;height:22px;margin:0;pointer-events:auto;';
 
-                /* ---- 一键导出：落在「一键生成」正上方，同尺寸；不塞进宿主槽（槽会裁掉向上的部分） ---- */
+                /* ---- 一键导出：落在「一键生成」正上方 30px，同尺寸；槽只有一颗按钮宽，右侧是宿主的循环键 ---- */
                 const EXPORT_ICON = '<svg aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4.2v8.6"/><path d="M8.6 9.6L12 13l3.4-3.4"/><path d="M5.2 15.4v3.1c0 .8.6 1.4 1.4 1.4h10.8c.8 0 1.4-.6 1.4-1.4v-3.1"/></svg>';
                 const EXPORT_SPIN = '<svg aria-hidden="true" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 4.2a7.8 7.8 0 1 1-5.52 2.28"><animateTransform attributeName="transform" type="rotate" from="0 12 12" to="360 12 12" dur="0.9s" repeatCount="indefinite"/></path></svg>';
                 // 宿主会反复重挂槽：旧的那颗一律清掉，留着就是挂在已脱离文档的旧 host 上（rect 全 0）。
@@ -1020,7 +1001,7 @@ const installOmakaseChip = (folium) => {
                 // 与「一键生成」同一副骨相：透明底、7px 圆角、颜色吃宿主的 --text-secondary，只有悬停浮一层浅灰。
                 const uiColor = (ctx && typeof ctx.getColors === 'function') ? (ctx.getColors().text || '') : '';
                 exportBtn.style.cssText = [
-                    'position:absolute', 'left:0', 'top:-30px', 'z-index:2147481000', 'display:none',
+                    'position:absolute', 'left:0', 'top:0', 'display:none',
                     'width:22px', 'height:22px', 'padding:0', 'box-sizing:border-box',
                     'border:0', 'border-radius:7px', 'background:transparent',
                     `color:${uiColor || 'currentColor'}`,
@@ -1028,7 +1009,7 @@ const installOmakaseChip = (folium) => {
                     'font:600 10px/1 ui-sans-serif,system-ui,sans-serif',
                     'font-variant-numeric:tabular-nums',
                     'cursor:pointer',
-                    'transition:background .15s ease,color .15s ease,width .15s ease,left .15s ease',
+                    'transition:background .15s ease,color .15s ease',
                     'touch-action:manipulation', '-webkit-tap-highlight-color:transparent',
                 ].join(';');
                 const drawExport = (state, text) => {
@@ -1040,8 +1021,6 @@ const installOmakaseChip = (folium) => {
                         // 进度：原地收成一行数字。不加底色 —— 旁边图标都是纯线稿，多一块底就不统一了。
                         st.width = '30px';
                         st.height = '18px';
-                        st.left = '-4px';
-                        st.top = '-28px';
                         st.borderRadius = '9px';
                         st.background = 'transparent';
                         st.fontSize = '9.5px';
@@ -1051,8 +1030,6 @@ const installOmakaseChip = (folium) => {
                     }
                     st.width = '22px';
                     st.height = '22px';
-                    st.left = '0';
-                    st.top = '-30px';
                     st.borderRadius = '7px';
                     st.background = 'transparent';
                     st.fontSize = '10px';
@@ -1099,10 +1076,13 @@ const installOmakaseChip = (folium) => {
                     if (!started) syncExport('idle');
                 });
                 // 挂在「一键生成」同一个容器里：主文档坐标系一换算就偏，跟宿主自己的布局走才不会歪。
-                if (getComputedStyle(container).position === 'static') container.style.position = 'relative';
-                container.appendChild(exportBtn);
+                // 挂在「一键生成」同一个槽里：同一父级、同一坐标系，缩放动画才同步。
+                (parentSlot || container).appendChild(exportBtn);
                 let exportShown = false;
                 const placeExport = () => {
+                    // 宿主重挂进度条时会清空槽内子节点，跟着回去。
+                    const wantParent = parentSlot || container;
+                    if (exportBtn.parentElement !== wantParent) wantParent.appendChild(exportBtn);
                     const r = container.getBoundingClientRect();
                     if (!isKinetic() || r.width <= 0 || r.height <= 0) {
                         if (exportShown) { exportBtn.style.display = 'none'; exportShown = false; }
@@ -1112,51 +1092,89 @@ const installOmakaseChip = (folium) => {
                     exportBtn.style.display = 'flex';
                 };
 
+                // 导出按钮也由这里统一摆放：同一父级、同一坐标系，缩放动画里与「一键生成」同步缩放；
+                // 它自己的两态（图标 22、百分比 30×18）只差一点尺寸，偏移在这里补，按钮自己不再写 left/top。
+                const exportOffset = () => (exportUi.state === 'pct' ? { dx: -4, dy: 2 } : { dx: 0, dy: 0 });
+                // 「一键导出」跟上一行的「下一首」站到同一条水平线上（用户要的「平行」）。
+                // 只读它的矩形，不写它任何样式；宿主重渲染脱离 DOM 时重找一次。
+                let nextBtnRef = null;
+                const nextCenterY = (slotTop) => {
+                    const ok = (el) => {
+                        if (!el || !el.isConnected) return false;
+                        const r = el.getBoundingClientRect();
+                        // 页面里别处也有「下一首」（侧栏、迷你条），只认胶囊里这颗：跟槽差不了几像素。
+                        return r.height > 0 && Math.abs(r.top + r.height / 2 - (slotTop - 20)) < 40;
+                    };
+                    if (!ok(nextBtnRef)) {
+                        nextBtnRef = null;
+                        let root = parentSlot;
+                        for (let i = 0; i < 4 && root && !nextBtnRef; i += 1) {
+                            nextBtnRef = [...root.querySelectorAll('button')]
+                                .find((b) => /下一|Next/i.test(b.getAttribute('aria-label') || '')) || null;
+                            root = root.parentElement;
+                        }
+                    }
+                    if (!ok(nextBtnRef)) return null;
+                    const r = nextBtnRef.getBoundingClientRect();
+                    return r.top + r.height / 2;
+                };
+                const shownPos = { hl: null, ht: null, xl: null, xt: null };
+                const put = (el, key, val) => {
+                    const slot = el === hostEl ? (key === 'left' ? 'hl' : 'ht') : (key === 'left' ? 'xl' : 'xt');
+                    const prev = shownPos[slot];
+                    // 0.7px 滞回：宿主布局的零点几像素微动（播放时进度刷新、弹簧动画收尾）全部吞掉，
+                    // 不会在相邻两个位置之间来回跳。
+                    if (prev !== null && Math.abs(val - prev) < 0.7) return;
+                    // 落点吸附到整数：1px 描边的图标放在整像素上才锐利，半像素会插值发虚，动一下就闪。
+                    const snapped = Math.round(val);
+                    shownPos[slot] = snapped;
+                    const next = `${snapped}px`;
+                    if (el.style[key] !== next) el.style[key] = next;
+                };
                 const place = () => {
                     placeExport();
                     if (!parentSlot) return;
-                    measureRootOrigin();
                     const slotRect = parentSlot.getBoundingClientRect();
                     // 锚点每次现取：宿主可能把 MV 摘掉再挂回来，拿旧引用会量到 0 尺寸。
                     const anchorNow = [...parentSlot.children]
-                        .find((el) => el !== hostEl && el.getBoundingClientRect().width > 0) || null;
+                        .find((el) => el !== hostEl && el !== exportBtn && el.getBoundingClientRect().width > 0) || null;
+                    let left;
+                    let top;
                     if (!anchorNow) {
-                        hostEl.style.left = `${Math.max(0, slotRect.right - 24 - rootOriginX)}px`;
-                        hostEl.style.top = `${Math.max(0, slotRect.top + (slotRect.height - 22) / 2 - rootOriginY)}px`;
-                        return;
+                        left = Math.max(0, slotRect.width - 24);
+                        top = Math.max(0, (slotRect.height - 22) / 2);
+                    } else {
+                        const anchorRect = anchorNow.getBoundingClientRect();
+                        if (!anchorRect.width || !anchorRect.height) return;
+                        left = anchorRect.right - slotRect.left + 1;
+                        top = anchorRect.top - slotRect.top + (anchorRect.height - 22) / 2;
                     }
-                    const anchorRect = anchorNow.getBoundingClientRect();
-                    if (!anchorRect.width || !anchorRect.height) return;
-                    hostEl.style.left = `${anchorRect.right + 1 - rootOriginX}px`;
-                    hostEl.style.top = `${anchorRect.top + (anchorRect.height - 22) / 2 - rootOriginY}px`;
+                    // 不取整（亚像素插值更平滑），但要滤掉宿主自己的零点几像素抖动：
+                    // 差距不到 0.4px 就当没变 —— 播放时进度刷新会让槽 rect 微微晃，跟着写就是抖。
+                    const off = exportOffset();
+                    put(hostEl, 'left', left);
+                    put(hostEl, 'top', top);
+                    // 量不到「下一首」就退回原来那行的高度差（26 图标 + 6 行距）。
+                    const cy = nextCenterY(top + slotRect.top);
+                    const expTop = cy === null ? top - 30 : cy - slotRect.top - 11;
+                    put(exportBtn, 'left', left + off.dx);
+                    put(exportBtn, 'top', expTop + off.dy);
                 };
                 place();
                 // 胶囊展开是一段缩放动画：mount 时量到的 rect 还带 transform，
                 // 直接写死会按 0.6 倍宽度算，动画结束后就短了一截。跟着动画量几百毫秒。
-                let trackUntil = performance.now() + 700;
+                // 每帧跟一次，但 place 内部只在值真的变了才写样式：
+                // 位置永远贴住锚点，样式又不会重复写，不会因为重栅格化看着抖。
+                let rafId = 0;
                 const follow = () => {
                     place();
-                    if (performance.now() < trackUntil) requestAnimationFrame(follow);
+                    rafId = requestAnimationFrame(follow);
                 };
-                requestAnimationFrame(follow);
-                const onTransitionEnd = () => {
-                    trackUntil = performance.now() + 120;
-                    requestAnimationFrame(follow);
-                };
-                const bumpLayout = () => {
-                    trackUntil = performance.now() + 700;
-                    requestAnimationFrame(follow);
-                };
-                // 点下去时宿主可能正在展开/收起进度行（槽高度、缩放都在变）：
-                // 重新跟一段，转圈始终贴着 MV，不会落到图标行下面。
-                if (parentSlot) {
-                    parentSlot.addEventListener('transitionrun', bumpLayout);
-                    parentSlot.addEventListener('transitionend', onTransitionEnd);
-                }
+                rafId = requestAnimationFrame(follow);
+                const bumpLayout = () => { place(); };
                 let resizeObserver = null;
-                // 宿主展开/收起带条时槽会整体平移，量一次就停在旧位置（差十几个像素看着就歪）。
-                // 250ms 跟一次，开销可以忽略。
-                const followExport = window.setInterval(placeExport, 250);
+                // 定时轮询会把亚像素坐标取整后反复写回，播放时槽若有零点几像素的位移，
+                // 就会在 933/934 之间来回跳，看着像抖。改成纯事件驱动：transition、Resize、窗口缩放。
                 if (parentSlot && typeof ResizeObserver !== 'undefined') {
                     resizeObserver = new ResizeObserver(place);
                     resizeObserver.observe(parentSlot);
@@ -1202,13 +1220,11 @@ const installOmakaseChip = (folium) => {
                     });
                 }
                 const cleanup = () => {
-                    window.clearInterval(followExport);
+                    if (rafId) cancelAnimationFrame(rafId);
+                    if (slotPosPatched && parentSlot && parentSlot.style.position === 'relative') parentSlot.style.position = '';
                     if (typeof offColor === 'function') offColor();
                     if (resizeObserver) resizeObserver.disconnect();
-                    if (parentSlot) {
-                        parentSlot.removeEventListener('transitionrun', bumpLayout);
-                        parentSlot.removeEventListener('transitionend', onTransitionEnd);
-                    }
+
                     window.removeEventListener('resize', place);
                     barVisibility.delete(applyBarVisibility);
                     activeChips.delete(button);
