@@ -5,7 +5,7 @@
 # Folia 歌词样式模组（文字PV / 提示词）
 
 <p align="center">
-  <img src="https://img.shields.io/badge/kinetic-1.1.7-e05d44?labelColor=555555" height="22" alt="kinetic 1.1.7">
+  <img src="https://img.shields.io/badge/kinetic-1.1.8-e05d44?labelColor=555555" height="22" alt="kinetic 1.1.8">
   <img src="https://img.shields.io/badge/prompt-1.0.12-e05d44?labelColor=555555" height="22" alt="prompt 1.0.12">
   <img src="assets/badges/folia.png" height="22" alt="Folia >= 0.8.0">
   <img src="assets/badges/folium.png" height="22" alt="Folium 2.1">
