@@ -1134,6 +1134,11 @@ const installOmakaseChip = (folium) => {
                 const place = () => {
                     placeExport();
                     if (!parentSlot) return;
+                    // 宿主重渲染会把槽的 inline style 清掉。只在 mount 时确认过槽是 static 的情况（slotPosPatched）
+                    // 补回这一个值；宿主自己给了定位就不碰。读 inline style，不触发样式重算。
+                    if (slotPosPatched && parentSlot.style.position !== 'relative') {
+                        parentSlot.style.position = 'relative';
+                    }
                     const slotRect = parentSlot.getBoundingClientRect();
                     // 锚点每次现取：宿主可能把 MV 摘掉再挂回来，拿旧引用会量到 0 尺寸。
                     const anchorNow = [...parentSlot.children]
