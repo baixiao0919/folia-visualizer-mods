@@ -526,6 +526,70 @@ async function readQQMvPage(vid) {
 let storageRef = null;
 /** 凭证库句柄（api.secrets）：账号 cookie 只存这里，不进 folium.storage 的明文文件。 */
 let secretsRef = null;
+/** 凭证库里有值、但认不出来（设置里手贴的 Cookie 写错格式）：前端据此提示一次。 */
+let qqSecretBad = false;
+let biliSecretBad = false;
+
+/** 把 `k=v; k2=v2` 这种 Cookie 头拆成对象；粘贴进来的串和轮询拿到的串都用它。 */
+function parseCookieHeader(text) {
+  const out = Object.create(null);
+  String(text || '')
+    .split(/[;\n\r]+/)
+    .forEach((part) => {
+      const at = part.indexOf('=');
+      if (at < 0) return;
+      const key = part.slice(0, at).trim();
+      const value = part.slice(at + 1).trim();
+      if (key) out[key] = value;
+    });
+  return out;
+}
+
+/** 凭证库里可能存着本模组写的 JSON，也可能是设置面板里手动粘的 Cookie 串，两种都认。 */
+function qqAuthFromRaw(raw) {
+  if (!raw) return null;
+  let value = null;
+  if (typeof raw === 'string') {
+    try {
+      value = JSON.parse(raw);
+    } catch {
+      value = null;
+    }
+  } else if (typeof raw === 'object') {
+    value = raw;
+  }
+  if (value && value.keyst) return value;
+  const cookies = parseCookieHeader(raw);
+  const keyst = String(cookies.qm_keyst || cookies.qqmusic_key || '').trim();
+  if (!keyst) return null;
+  return { keyst, uin: String(cookies.uin || '').trim(), nick: '', savedAt: Date.now() };
+}
+
+function biliAuthFromRaw(raw) {
+  if (!raw) return null;
+  let value = null;
+  if (typeof raw === 'string') {
+    try {
+      value = JSON.parse(raw);
+    } catch {
+      value = null;
+    }
+  } else if (typeof raw === 'object') {
+    value = raw;
+  }
+  if (value && value.sessdata) return value;
+  const cookies = parseCookieHeader(raw);
+  const sessdata = String(cookies.SESSDATA || '').trim();
+  if (!sessdata) return null;
+  return {
+    sessdata,
+    biliJct: String(cookies.bili_jct || '').trim(),
+    dedeUserId: String(cookies.DedeUserID || '').trim(),
+    nick: '',
+    vip: 0,
+    savedAt: Date.now(),
+  };
+}
 
 /** QQ 登录态：{ keyst, uin, nick, savedAt }，keyst 走凭证库，其余随它一起存。 */
 async function readQQAuth() {
@@ -533,8 +597,12 @@ async function readQQAuth() {
     if (secretsRef && typeof secretsRef.get === 'function') {
       const raw = await secretsRef.get('qqAuth');
       if (raw) {
-        const value = typeof raw === 'string' ? JSON.parse(raw) : raw;
-        if (value && value.keyst) return value;
+        const value = qqAuthFromRaw(raw);
+        if (value && value.keyst) {
+          qqSecretBad = false;
+          return value;
+        }
+        qqSecretBad = true;
       }
     }
   } catch {
@@ -574,7 +642,8 @@ async function writeQQAuth(value) {
 
 async function clearQQAuth() {
   try {
-    if (secretsRef && typeof secretsRef.delete === 'function') await secretsRef.delete('qqAuth');
+    // api.secrets 只有 get/has/set/subscribe，没有 delete：写空串就是清掉。
+    if (secretsRef && typeof secretsRef.set === 'function') await secretsRef.set('qqAuth', '');
   } catch {
     /* ignore */
   }
@@ -982,8 +1051,12 @@ async function readBiliAuth() {
     if (secretsRef && typeof secretsRef.get === 'function') {
       const raw = await secretsRef.get('biliAuth');
       if (raw) {
-        const value = typeof raw === 'string' ? JSON.parse(raw) : raw;
-        if (value && value.sessdata) return value;
+        const value = biliAuthFromRaw(raw);
+        if (value && value.sessdata) {
+          biliSecretBad = false;
+          return value;
+        }
+        biliSecretBad = true;
       }
     }
   } catch {
@@ -1025,7 +1098,8 @@ async function writeBiliAuth(value) {
 async function clearBiliAuth() {
   biliAuth = null;
   try {
-    if (secretsRef && typeof secretsRef.delete === 'function') await secretsRef.delete('biliAuth');
+    // api.secrets 只有 get/has/set/subscribe，没有 delete：写空串就是清掉。
+    if (secretsRef && typeof secretsRef.set === 'function') await secretsRef.set('biliAuth', '');
   } catch {
     /* ignore */
   }
@@ -1417,6 +1491,8 @@ module.exports = function activate(runtime) {
       uin: loginProfile.uin ? `****${String(loginProfile.uin).slice(-4)}` : '',
       loggingIn: Boolean(loginWin),
       error: loginError,
+      /* 凭证库里有值但认不出来（手贴格式错）：前端提示一次，不反复弹 */
+      badSecret: Boolean(qqSecretBad),
     };
   }
 
@@ -1580,6 +1656,8 @@ module.exports = function activate(runtime) {
       loggingIn: Boolean(biliLoginWin),
       expired: Boolean(biliProfile.expired),
       error: biliLoginError,
+      /* 凭证库里有值但认不出来（手贴格式错）：前端提示一次，不反复弹 */
+      badSecret: Boolean(biliSecretBad),
     };
   }
 

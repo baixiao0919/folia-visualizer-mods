@@ -244,6 +244,11 @@ const norm = (text) =>
     .replace(/[\s·・\-_/（）()【】\[\]「」《》]/g, '');
 
 export default function activate(folium) {
+  /* 宿主能不能用 secret 型设置（Folium 1.7 起）：不能的话登录照样能用，但凭证存不住。 */
+  const hostMinor = Number((folium.host && folium.host.folium && folium.host.folium.minor) || 0);
+  const canSecretSetting =
+    !!(folium.registries && folium.registries.settingsSections) && (hostMinor >= 7 || !!folium.secrets);
+
   /* ---------------------------------------------------------------- *
    * 状态
    * ---------------------------------------------------------------- */
@@ -823,9 +828,14 @@ export default function activate(folium) {
     }
   }
 
+  let qqBadNoticed = false;
   async function refreshQQState() {
     const st = await folium.rpc.call('qqLoginStatus').catch(() => null);
     if (!st) return false;
+    if (st.badSecret && !qqBadNoticed) {
+      qqBadNoticed = true;
+      showToast('设置里粘的 QQ Cookie 没认出来，要写成 qm_keyst=…');
+    }
     qqState = {
       loggedIn: Boolean(st.loggedIn),
       nick: String(st.nick || ''),
@@ -837,6 +847,7 @@ export default function activate(folium) {
   }
 
   async function startQQLogin() {
+    if (!canSecretSetting) showToast('当前宿主没有凭证库，这次登录重启后不保留');
     if (qqState.loggingIn) return;
     setLoading(true, '用手机 QQ 扫码登录，扫完自动接着放…');
     const res = await folium.rpc
@@ -893,9 +904,14 @@ export default function activate(folium) {
     }
   }
 
+  let biliBadNoticed = false;
   async function refreshBiliState() {
     const st = await folium.rpc.call('biliLoginStatus').catch(() => null);
     if (!st) return false;
+    if (st.badSecret && !biliBadNoticed) {
+      biliBadNoticed = true;
+      showToast('设置里粘的 B 站 Cookie 没认出来，要写成 SESSDATA=…');
+    }
     biliState = {
       loggedIn: Boolean(st.loggedIn),
       nick: String(st.nick || ''),
@@ -909,6 +925,7 @@ export default function activate(folium) {
   }
 
   async function startBiliLogin() {
+    if (!canSecretSetting) showToast('当前宿主没有凭证库，这次登录重启后不保留');
     if (biliState.loggingIn) return;
     setLoading(true, '用哔哩哔哩 App 扫码登录，扫完自动接着放…');
     const res = await folium.rpc
@@ -2453,6 +2470,48 @@ export default function activate(folium) {
   }
 
   document.addEventListener('keydown', onKeyDown);
+
+  /* ---------------------------------------------------------------- *
+   * 设置：账号凭证字段
+   *
+   * 宿主的凭证库（api.secrets）只认「这一轮里窗口声明过的 secret 字段」：
+   * 主进程直接 set 一个没声明过的 key，值会一直挂在「等声明」上，永远落不了盘，
+   * 于是扫码登上了、重启又变回没登录 —— 每次都重点就是这个原因。
+   * 所以必须把 qqAuth / biliAuth 在这里声明成 secret 型设置项：
+   * 声明之后主进程写的值才真正进 mods-data/<id>/secrets.json，重启还在；
+   * 这两个字段顺带也是「扫码不顺利时手动粘贴 Cookie」的兜底入口。
+   * ---------------------------------------------------------------- */
+
+  if (canSecretSetting) {
+    folium.registries.settingsSections.register({
+      id: 'cinema-account',
+      label: label('MV 影院 · 账号', 'MV cinema · account'),
+      description: label(
+        '扫码登录一次就写进系统凭证库，重启不用再登。扫码不顺利时，也可以把浏览器里的 Cookie 粘进对应输入框。',
+        'Sign in once and the cookie stays in the OS credential store. If the QR flow fails, paste the cookie instead.',
+      ),
+      settings: [
+        {
+          key: 'qqAuth',
+          type: 'secret',
+          label: label('QQ 音乐 Cookie', 'QQ Music cookie'),
+          description: label(
+            '扫码成功后自动写入；也可以手动粘贴 qm_keyst=…（可带 uin=…）。',
+            'Written by the QR sign-in; or paste qm_keyst=… (uin optional).',
+          ),
+        },
+        {
+          key: 'biliAuth',
+          type: 'secret',
+          label: label('B 站 Cookie', 'bilibili cookie'),
+          description: label(
+            '扫码成功后自动写入；也可以手动粘贴 SESSDATA=…（可带 bili_jct=…、DedeUserID=…）。',
+            'Written by the QR sign-in; or paste SESSDATA=… (bili_jct and DedeUserID optional).',
+          ),
+        },
+      ],
+    });
+  }
 
   /* ---------------------------------------------------------------- *
    * 注册
