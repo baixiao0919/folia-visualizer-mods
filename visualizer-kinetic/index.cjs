@@ -84,14 +84,19 @@ module.exports = function activate(api) {
 
     const fresh = (ext) => pending && Date.now() - pending.at <= PENDING_TTL_MS && pending.ext === ext;
 
-    /** 播放条上的「一键导出」走这条：直接落到上次的目录，不打断用户。 */
+    /** 播放条上的「一键导出」走这条：沿用上次的目录；还没选过就交回页面弹保存框。 */
     api.rpc.handle('auto-save-path', async (payload) => {
         await loadDir();
         const name = (payload && typeof payload.name === 'string' && payload.name.trim()) || 'jizura.mp4';
         const ext = path.extname(name).toLowerCase() || '.mp4';
+        // 第一次导出不替用户决定落点：返回空路径，页面会弹一次保存框，选完记住目录，之后才静默沿用。
+        if (!lastDir) {
+            log('info', '首次导出：没有记住的目录，先弹保存框');
+            return { path: null };
+        }
         let target = null;
         try {
-            target = await uniqueIn(lastDir || app.getPath('videos'), name);
+            target = await uniqueIn(lastDir, name);
         } catch { return { path: null }; }
         pending = { path: target, at: Date.now(), ext };
         log('info', `导出落点（直接保存）：${target}`);

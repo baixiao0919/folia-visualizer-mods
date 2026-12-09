@@ -5,7 +5,7 @@
 # Folia 模组（文字PV / 提示词 / MV 影院）
 
 <p align="center">
-  <img src="https://img.shields.io/badge/kinetic-1.1.8-e05d44?labelColor=555555" height="22" alt="kinetic 1.1.8">
+  <img src="https://img.shields.io/badge/kinetic-1.1.9-e05d44?labelColor=555555" height="22" alt="kinetic 1.1.9">
   <img src="https://img.shields.io/badge/prompt-1.0.12-e05d44?labelColor=555555" height="22" alt="prompt 1.0.12">
   <img src="https://img.shields.io/badge/kugou--mv--cinema-1.0.0-e05d44?labelColor=555555" height="22" alt="kugou-mv-cinema 1.0.0">
   <img src="assets/badges/folia.png" height="22" alt="Folia >= 0.8.0">
@@ -24,7 +24,7 @@
   </tr>
   <tr>
     <td><b>文字PV</b><br><code>visualizer-kinetic</code></td>
-    <td>逐字排版的整页 PV 编辑台，十二套风格；引擎升到 JIZURA 0.13，演出部件 1,715 个。样式设置面板里点「一键生成」就能按上次的勾选重出一版，走带条上还有一枚「一键导出」：点一下按当前设置直接导 MP4，按钮上走 1%→100%。</td>
+    <td>逐字排版的整页 PV 编辑台，十二套风格；引擎升到 JIZURA 0.13，演出部件 1,715 个。样式设置面板里点「一键生成」就能按上次的勾选重出一版，走带条上还有一枚「一键导出」：点一下按当前设置直接导 MP4，按钮上走 1%→100%，第一次弹一次保存框、之后沿用上次目录。取不到当前歌曲的音频地址时会明确提示，不静默导无声片。</td>
   </tr>
   <tr>
     <td><b>提示词</b><br><code>visualizer-prompt</code></td>
