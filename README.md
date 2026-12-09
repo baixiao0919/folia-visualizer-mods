@@ -7,13 +7,13 @@
 <p align="center">
   <img src="https://img.shields.io/badge/kinetic-1.1.9-e05d44?labelColor=555555" height="22" alt="kinetic 1.1.9">
   <img src="https://img.shields.io/badge/prompt-1.0.12-e05d44?labelColor=555555" height="22" alt="prompt 1.0.12">
-  <img src="https://img.shields.io/badge/kugou--mv--cinema-1.0.0-e05d44?labelColor=555555" height="22" alt="kugou-mv-cinema 1.0.0">
+  <img src="https://img.shields.io/badge/kugou--mv--cinema-1.2.2-e05d44?labelColor=555555" height="22" alt="kugou-mv-cinema 1.2.2">
   <img src="assets/badges/folia.png" height="22" alt="Folia >= 0.8.0">
   <img src="assets/badges/folium.png" height="22" alt="Folium 1.10">
   <img src="assets/badges/license.png" height="22" alt="MIT">
 </p>
 
-三个模组。文字PV 把 JIZURA 的整页编辑台搬进 Folia，播放页点一下就换一版画面；提示词把逐词打字、残影飞出、镜头推近做成一张极简的歌词卡片；MV 影院在进度条右侧加一枚按钮，点开就是这首歌的全窗 MV，片源走酷狗。各自独立安装、独立启用、独立卸载。
+三个模组。文字PV 把 JIZURA 的整页编辑台搬进 Folia，播放页点一下就换一版画面；提示词把逐词打字、残影飞出、镜头推近做成一张极简的歌词卡片；MV 影院在进度条右侧加一枚按钮，点开就是这首歌的全窗 MV，片源可在酷狗 / 网易云 / QQ 音乐 / B站之间换，B站还带弹幕与互动。各自独立安装、独立启用、独立卸载。
 
 源码同时提交到 [folium-compound](https://github.com/chthollyphile/folium-compound) 审查收录。
 
@@ -31,14 +31,14 @@
     <td>一句一个小窗，逐词打字划下划线，唱到的词带残影飞出去，镜头跟着推近。</td>
   </tr>
   <tr>
-    <td><b>MV 影院 · 酷狗</b><br><code>kugou-mv-cinema</code></td>
-    <td>进度条右侧多一枚「MV」，点开就地全屏看这首歌的 MV：画面铺满整窗，比例可切铺满 / 拉伸 / 适应，画质 360P 到 2K 自动降级，搜错了能换源。影院开着时宿主音乐一直压着，退出才接着放。</td>
+    <td><b>MV 影院</b><br><code>kugou-mv-cinema</code></td>
+    <td>进度条右侧多一枚「MV」，点开就地全屏看这首歌的 MV：画面铺满整窗，比例可切铺满 / 拉伸 / 适应，画质按平台可用档位自动降级，底部「换源」可在酷狗 / 网易云 / QQ 音乐 / B站之间换一支。B站这条带真实弹幕（滚动 / 顶部 / 底部、区域、透明度、字号、速度可调）、赞 / 币 / 收藏真实计数，按住「赞」1 秒是一键三连。影院开着时宿主音乐一直压着，退出才接着放。</td>
   </tr>
 </table>
 
 文字PV 与提示词都不需要账号。文字PV 的编辑台整页内置在模组里，提示词的 Pixi 运行时打在 `stage/stage.js` 里；歌词、主题四色与字体由 Folia 推入。唯一的网络请求是向 `cdn.jsdmirror.cn` 取 Folia 同款衬线字体（Noto Serif SC）垫底。字体上两者走两条路：文字PV 1.1.0 起不再自带字体系统，直接跟随 Folia 的主题字体；提示词仍可在样式设置里自己选一份本机字体文件。
 
-MV 影院只读调用酷狗公开网页端：搜索时把当前曲目的歌名与歌手发过去，换一支 MV 时再查一次 MV 详情与播放地址；不登录、不下载、不收藏、不评论，也没有新增的第三方库。
+MV 影院按「换源」在各平台之间切换：酷狗、网易云、QQ 音乐走各自的公开网页端，B站走公开接口，并在本机起一个只放行 `*.bilivideo.com` 的小代理补 Referer。QQ / B站高清需要登录，登录只在模组自己开的窗口里扫码，凭证只落本机模组数据、不上传、不记日志；B站的赞 / 币 / 收藏 / 发弹幕只在你亲手点按钮时发生。不下载、不自动评论。
 
 ## 预览
 
@@ -54,7 +54,7 @@ MV 影院只读调用酷狗公开网页端：搜索时把当前曲目的歌名�
     </td>
     <td align="center" width="33%">
       <a href="kugou-mv-cinema"><img src="kugou-mv-cinema/preview.jpg" width="340" alt="MV 影院"></a><br>
-      <sub><b>MV 影院 · 酷狗</b> · <code>kugou-mv-cinema</code><br>全窗铺满的 MV，底部是比例与画质</sub>
+      <sub><b>MV 影院</b> · <code>kugou-mv-cinema</code><br>全窗铺满的 MV，底部是换源、比例与画质</sub>
     </td>
   </tr>
 </table>
@@ -74,7 +74,7 @@ MV 影院只读调用酷狗公开网页端：搜索时把当前曲目的歌名�
 
 - **文字PV**：歌词样式面板里点「文字PV 操作台」是全屏编辑台，可以改字排、风格与时间轴，工程按歌曲自动保存，回到播放页即生效。面板里还有「一键生成」，不进操作台也能按上次的勾选项重新生成；播放条「播放MV」右边也注册了一枚同样的按钮，收起时一起收起。切到其它样式（如「提示词」）时播放条那一枚自动隐藏，切回来再出现。
 - **提示词**：装好即用，字号、行距、镜头推近幅度等参数在样式设置面板里调。
-- **MV 影院**：把鼠标移到走带条上，右侧「MV」按钮即出现（命令面板「看这首歌的 MV」同效）。进去点画面播放 / 暂停，←/→ 快退快进 5 秒，空格播放暂停，Esc 退出；鼠标不动 3 秒控件自动收起。底部胶囊切比例（铺满 / 拉伸 / 适应，记忆），右边那颗切画质。搜错了点「换源」列出同一首歌的其他 MV，点一支就地换过去。
+- **MV 影院**：把鼠标移到走带条上，右侧「MV」按钮即出现（命令面板「看这首歌的 MV」同效）。进去点画面播放 / 暂停，←/→ 快退快进 5 秒，空格播放暂停，Esc 退出；鼠标不动 3 秒控件自动收起。底部胶囊切比例（铺满 / 拉伸 / 适应，记忆），右边那颗切画质。搜错了点「换源」：顶部一排平台（酷狗 / 网易云 / QQ 音乐 / B站），下面是同一首歌的候选，点一支就地换过去。B站高清与弹幕设置在弹幕条与画质菜单里。
 
 ## 歌词字体
 
@@ -89,7 +89,7 @@ MV 影院只读调用酷狗公开网页端：搜索时把当前曲目的歌名�
 ```
 visualizer-kinetic/    文字PV：client.mjs 接入宿主，editorPage* 是整页编辑台，jizura/ 是引擎
 visualizer-prompt/     提示词：client.mjs 注册样式，stage/ 是预构建的 Pixi 运行时
-kugou-mv-cinema/       MV 影院：client.mjs 是全屏层，index.cjs 走主进程取酷狗搜索与播放地址
+kugou-mv-cinema/       MV 影院：client.mjs 是全屏层，index.cjs 走主进程取四家片源与 B站弹幕 / 互动
 assets/                hero.jpg 头图、badges/ 徽章
 ```
 
@@ -97,9 +97,9 @@ assets/                hero.jpg 头图、badges/ 徽章
 
 - 「文字PV」内置 [JIZURA](https://852wa.github.io/JIZURA/)（© 2026 hakoniwa，MIT）引擎与页面，来源与许可见 `visualizer-kinetic/THIRD_PARTY_NOTICES.md`。
 - 「提示词」的渲染产物里含 PixiJS v8（MIT），见 `visualizer-prompt/THIRD_PARTY_NOTICES.md`。
-- 「MV 影院」不含第三方库；片源来自酷狗音乐公开网页端，版权归酷狗与原版权方，模组只读调用、不缓存、不转存。
+- 「MV 影院」不含第三方库；片源来自酷狗 / 网易云 / QQ 音乐 / B站的公开网页端，版权归各平台与原版权方，模组只读调用、不缓存、不转存。
 - 桥接与接入代码以 MIT 发布，见 `LICENSE`。
 
 ## 免责声明
 
-这几个模组是个人自用的第三方插件，不是 Folia 官方产物，与上游作者无从属关系；按 MIT「按原样提供」，使用与安装风险自负。模组不含账号、密钥或内网信息；除了向 CDN 拉取 Folia 同款衬线字体（与主程序同一来源）之外，MV 影院只向酷狗公开网页端发歌名与歌手以搜索 MV，不发起其他网络请求。
+这几个模组是个人自用的第三方插件，不是 Folia 官方产物，与上游作者无从属关系；按 MIT「按原样提供」，使用与安装风险自负。模组不含账号、密钥或内网信息；除了向 CDN 拉取 Folia 同款衬线字体（与主程序同一来源）之外，MV 影院只向所选平台的公开网页端发歌名与歌手以搜索 MV，不发起其他网络请求。
