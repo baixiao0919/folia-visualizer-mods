@@ -5,7 +5,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/kinetic-1.1.9-e05d44?labelColor=555555" height="22" alt="kinetic 1.1.9">
   <img src="https://img.shields.io/badge/prompt-1.0.12-e05d44?labelColor=555555" height="22" alt="prompt 1.0.12">
-  <img src="https://img.shields.io/badge/kugou--mv--cinema-1.2.3-e05d44?labelColor=555555" height="22" alt="kugou-mv-cinema 1.2.3">
+  <img src="https://img.shields.io/badge/kugou--mv--cinema-1.2.4-e05d44?labelColor=555555" height="22" alt="kugou-mv-cinema 1.2.4">
   <img src="assets/badges/folia.png" height="22" alt="Folia >= 0.8.0">
   <img src="assets/badges/folium.png" height="22" alt="Folium 1.10">
   <img src="assets/badges/license.png" height="22" alt="MIT">
