@@ -1,8 +1,6 @@
 <p align="center">
-  <img src="assets/hero.jpg" alt="Folia 模组：文字PV / 提示词 / MV 影院" width="100%">
+  <img src="assets/hero-3mods.jpg" alt="Folia 模组：文字PV / 提示词 / MV 影院，三个独立模组" width="100%">
 </p>
-
-# Folia 模组（文字PV / 提示词 / MV 影院）
 
 <p align="center">
   <img src="https://img.shields.io/badge/kinetic-1.1.9-e05d44?labelColor=555555" height="22" alt="kinetic 1.1.9">
@@ -90,7 +88,7 @@ MV 影院按「换源」在各平台之间切换：酷狗、网易云、QQ 音�
 visualizer-kinetic/    文字PV：client.mjs 接入宿主，editorPage* 是整页编辑台，jizura/ 是引擎
 visualizer-prompt/     提示词：client.mjs 注册样式，stage/ 是预构建的 Pixi 运行时
 kugou-mv-cinema/       MV 影院：client.mjs 是全屏层，index.cjs 走主进程取四家片源与 B站弹幕 / 互动
-assets/                hero.jpg 头图、badges/ 徽章
+assets/                hero-3mods.jpg 头图、badges/ 徽章
 ```
 
 ## 第三方与许可
@@ -103,3 +101,4 @@ assets/                hero.jpg 头图、badges/ 徽章
 ## 免责声明
 
 这几个模组是个人自用的第三方插件，不是 Folia 官方产物，与上游作者无从属关系；按 MIT「按原样提供」，使用与安装风险自负。仓库里不含账号、密钥或内网信息：MV 影院的登录凭证只写进宿主凭证库 `api.secrets`，不进仓库也不进模组的明文数据文件。除了向 CDN 拉取 Folia 同款衬线字体（与主程序同一来源）之外，MV 影院只向所选平台的公开网页端发歌名与歌手以搜索 MV，不发起其他网络请求。
+
