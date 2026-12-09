@@ -522,15 +522,35 @@ async function readQQMvPage(vid) {
   return { name, singer, cover };
 }
 
-/** 模块级存储句柄：activate 时拿到，登录凭证与匿名取流都用它。 */
+/** 模块级存储句柄：activate 时拿到，偏好与匿名取流配置用它。 */
 let storageRef = null;
+/** 凭证库句柄（api.secrets）：账号 cookie 只存这里，不进 folium.storage 的明文文件。 */
+let secretsRef = null;
 
-/** QQ 登录态：{ keyst, uin, nick, savedAt }，存在模组数据文件里。 */
+/** QQ 登录态：{ keyst, uin, nick, savedAt }，keyst 走凭证库，其余随它一起存。 */
 async function readQQAuth() {
+  try {
+    if (secretsRef && typeof secretsRef.get === 'function') {
+      const raw = await secretsRef.get('qqAuth');
+      if (raw) {
+        const value = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        if (value && value.keyst) return value;
+      }
+    }
+  } catch {
+    /* 凭证库读不到就当没登录 */
+  }
+  // 旧版明文迁移：读到就搬进凭证库，再把明文删掉。
   if (!storageRef) return null;
   try {
     const value = await storageRef.get('qqAuth');
     if (!value || typeof value !== 'object' || !value.keyst) return null;
+    await writeQQAuth(value);
+    try {
+      await storageRef.delete('qqAuth');
+    } catch {
+      /* ignore */
+    }
     return value;
   } catch {
     return null;
@@ -538,9 +558,14 @@ async function readQQAuth() {
 }
 
 async function writeQQAuth(value) {
-  if (!storageRef) return false;
+  if (!secretsRef || typeof secretsRef.set !== 'function') return false;
   try {
-    await storageRef.set('qqAuth', value);
+    await secretsRef.set('qqAuth', JSON.stringify(value));
+    try {
+      if (storageRef) await storageRef.delete('qqAuth');
+    } catch {
+      /* ignore */
+    }
     return true;
   } catch {
     return false;
@@ -548,6 +573,11 @@ async function writeQQAuth(value) {
 }
 
 async function clearQQAuth() {
+  try {
+    if (secretsRef && typeof secretsRef.delete === 'function') await secretsRef.delete('qqAuth');
+  } catch {
+    /* ignore */
+  }
   if (!storageRef) return;
   try {
     await storageRef.delete('qqAuth');
@@ -948,10 +978,28 @@ function biliCookieString() {
 }
 
 async function readBiliAuth() {
+  try {
+    if (secretsRef && typeof secretsRef.get === 'function') {
+      const raw = await secretsRef.get('biliAuth');
+      if (raw) {
+        const value = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        if (value && value.sessdata) return value;
+      }
+    }
+  } catch {
+    /* 凭证库读不到就当没登录 */
+  }
+  // 旧版明文迁移：读到就搬进凭证库，再把明文删掉。
   if (!storageRef) return null;
   try {
     const value = await storageRef.get('biliAuth');
     if (!value || typeof value !== 'object' || !value.sessdata) return null;
+    await writeBiliAuth(value);
+    try {
+      await storageRef.delete('biliAuth');
+    } catch {
+      /* ignore */
+    }
     return value;
   } catch {
     return null;
@@ -959,10 +1007,15 @@ async function readBiliAuth() {
 }
 
 async function writeBiliAuth(value) {
-  if (!storageRef) return false;
+  biliAuth = value;
+  if (!secretsRef || typeof secretsRef.set !== 'function') return false;
   try {
-    await storageRef.set('biliAuth', value);
-    biliAuth = value;
+    await secretsRef.set('biliAuth', JSON.stringify(value));
+    try {
+      if (storageRef) await storageRef.delete('biliAuth');
+    } catch {
+      /* ignore */
+    }
     return true;
   } catch {
     return false;
@@ -971,6 +1024,11 @@ async function writeBiliAuth(value) {
 
 async function clearBiliAuth() {
   biliAuth = null;
+  try {
+    if (secretsRef && typeof secretsRef.delete === 'function') await secretsRef.delete('biliAuth');
+  } catch {
+    /* ignore */
+  }
   if (!storageRef) return;
   try {
     await storageRef.delete('biliAuth');
@@ -1316,8 +1374,9 @@ async function searchBySource(source, keyword, pageSize) {
 module.exports = function activate(runtime) {
   const host = (runtime.host && runtime.host.folium) || { major: 1, minor: 0 };
   storageRef = runtime.storage || null;
+  secretsRef = runtime.secrets || null;
   runtime.log.info(
-    `MV 影院：main 入口已启动（Folium ${host.major}.${host.minor}；片源 酷狗 / 网易云 / QQ 音乐）`,
+    `MV 影院：main 入口已启动（Folium ${host.major}.${host.minor}；凭证库 ${secretsRef ? '可用' : '不可用'}；片源 酷狗 / 网易云 / QQ 音乐 / B站）`,
   );
 
   /* ---------------- QQ 登录 ---------------- *

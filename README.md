@@ -7,7 +7,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/kinetic-1.1.9-e05d44?labelColor=555555" height="22" alt="kinetic 1.1.9">
   <img src="https://img.shields.io/badge/prompt-1.0.12-e05d44?labelColor=555555" height="22" alt="prompt 1.0.12">
-  <img src="https://img.shields.io/badge/kugou--mv--cinema-1.2.2-e05d44?labelColor=555555" height="22" alt="kugou-mv-cinema 1.2.2">
+  <img src="https://img.shields.io/badge/kugou--mv--cinema-1.2.3-e05d44?labelColor=555555" height="22" alt="kugou-mv-cinema 1.2.3">
   <img src="assets/badges/folia.png" height="22" alt="Folia >= 0.8.0">
   <img src="assets/badges/folium.png" height="22" alt="Folium 1.10">
   <img src="assets/badges/license.png" height="22" alt="MIT">
@@ -102,4 +102,4 @@ assets/                hero.jpg 头图、badges/ 徽章
 
 ## 免责声明
 
-这几个模组是个人自用的第三方插件，不是 Folia 官方产物，与上游作者无从属关系；按 MIT「按原样提供」，使用与安装风险自负。模组不含账号、密钥或内网信息；除了向 CDN 拉取 Folia 同款衬线字体（与主程序同一来源）之外，MV 影院只向所选平台的公开网页端发歌名与歌手以搜索 MV，不发起其他网络请求。
+这几个模组是个人自用的第三方插件，不是 Folia 官方产物，与上游作者无从属关系；按 MIT「按原样提供」，使用与安装风险自负。仓库里不含账号、密钥或内网信息：MV 影院的登录凭证只写进宿主凭证库 `api.secrets`，不进仓库也不进模组的明文数据文件。除了向 CDN 拉取 Folia 同款衬线字体（与主程序同一来源）之外，MV 影院只向所选平台的公开网页端发歌名与歌手以搜索 MV，不发起其他网络请求。
