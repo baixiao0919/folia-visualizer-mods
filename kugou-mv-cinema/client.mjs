@@ -1928,9 +1928,14 @@ export default function activate(folium) {
         showToast((res && res.error) || '投币没成功');
         return;
       }
-      if (state.stat) state.stat.coin += Number(res.coin) || 2;
+      const got = Number(res.coin) || 0;
+      if (!got) {
+        showToast('这稿已经投满 2 枚了');
+        return;
+      }
+      if (state.stat) state.stat.coin += got;
       paintStat();
-      showToast(`投了 ${res.coin || 2} 枚硬币`);
+      showToast(`投了 ${got} 枚硬币`);
     } catch (err) {
       showToast(String((err && err.message) || err));
     }
@@ -1973,7 +1978,11 @@ export default function activate(folium) {
           state.stat.hasLike = true;
           state.stat.like += 1;
         }
-        if (res.steps.some((s) => s.startsWith('币'))) state.stat.coin += 2;
+        const coinStep = (res.steps || []).find((s) => /^币×\d+/.test(s));
+        if (coinStep) {
+          const n = Number(coinStep.replace(/^币×/, '')) || 0;
+          if (n > 0) state.stat.coin += n;
+        }
         if (res.steps.includes('藏')) {
           state.stat.faved = true;
           state.stat.favorite += 1;

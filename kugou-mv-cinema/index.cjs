@@ -1968,9 +1968,33 @@ module.exports = function activate(runtime) {
     }
   }
 
+  /** 这稿已经投过几枚（0 / 1 / 2）。拿不到返回 null，按未知处理。 */
+  async function biliCoinsAlready(aid) {
+    try {
+      const json = JSON.parse(
+        await requestText(
+          `https://api.bilibili.com/x/web-interface/archive/coins?aid=${encodeURIComponent(String(aid))}`,
+          biliHeaders(),
+        ),
+      );
+      if (!json || json.code !== 0) return null;
+      return Math.max(0, Math.min(2, Number(json.data && json.data.multiply) || 0));
+    } catch {
+      return null;
+    }
+  }
+
   async function biliDoCoin(aid, count, alsoLike) {
     const auth = await biliNeedAuth();
-    const n = Math.max(1, Math.min(2, Number(count) || 2));
+    let n = Math.max(1, Math.min(2, Number(count) || 2));
+    // 每人每稿最多 2 枚。先看已经投了几枚，只补差额：
+    // 已投 1 枚时再传 multiply=2 会被平台回「非法的投币数量」。
+    const already = await biliCoinsAlready(aid);
+    if (already !== null) {
+      const left = 2 - already;
+      if (left <= 0) return 0;
+      n = Math.min(n, left);
+    }
     const res = await postForm(
       'https://api.bilibili.com/x/web-interface/coin/add',
       {
@@ -1985,8 +2009,15 @@ module.exports = function activate(runtime) {
     const json = JSON.parse(res.text);
     if (!json || json.code !== 0) {
       const msg = String((json && (json.message || (json.data && json.data.toast_msg))) || '');
-      // 「超过投币上限」= 这稿已经投满 2 枚，不是失败
-      if (msg.includes('投币上限') || msg.includes('已经投过')) return n;
+      // 已投满 / 数量超限：这稿不能再投了，对三连来说不是失败
+      if (
+        msg.includes('投币上限') ||
+        msg.includes('已经投过') ||
+        msg.includes('非法的投币数量') ||
+        msg.includes('超过投币')
+      ) {
+        return 0;
+      }
       throw new Error(msg || '投币没成功');
     }
     return n;
@@ -2148,7 +2179,7 @@ module.exports = function activate(runtime) {
       }
       try {
         const n = await biliDoCoin(aid, 2, true);
-        steps.push(`币×${n}`);
+        steps.push(n > 0 ? `币×${n}` : '币已投满');
         okCount += 1;
       } catch (err) {
         steps.push(`币失败（${String((err && err.message) || err)}）`);
