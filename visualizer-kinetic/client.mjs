@@ -1149,12 +1149,25 @@ const mountKinetic = async (folium, container, ctx) => {
         if (!params.colors) project.colors = saved.colors;
     }
 
-    const viewport = () => ({
-        width: Math.round(container.clientWidth || window.innerWidth),
-        height: Math.round(container.clientHeight || window.innerHeight),
+    const viewport = () => {
+        const rect = typeof container.getBoundingClientRect === 'function' ? container.getBoundingClientRect() : null;
+        const cssW = Math.max(1, Math.round((rect && rect.width) || container.clientWidth || window.innerWidth));
+        const cssH = Math.max(1, Math.round((rect && rect.height) || container.clientHeight || window.innerHeight));
         // 与内建模式一致：DPR 上限 2，避免 4K@2x 每帧全屏重绘。
-        dpr: Math.min(2, window.devicePixelRatio || 1),
-    });
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        /*
+         * 渲染短边：按这块舞台实际占多少物理像素出画，不再固定 540。
+         *
+         * 之前的 540 是给手机留的性能红线，桌面端也被一并按住了 —— 1080p 上
+         * 960×540 的画布放大 2 倍，2K 上放大更多，表现就是「操作台清楚、播放页糊」。
+         * 手机（Lite）仍然 540；桌面按物理短边给，上限 1440（约 2560×1440）。
+         */
+        const physicalShort = Math.min(cssW, cssH) * dpr;
+        const renderShort = isLiteHost()
+            ? 540
+            : Math.max(540, Math.min(1440, Math.round(physicalShort)));
+        return { width: cssW, height: cssH, dpr, renderShort };
+    };
 
     let ready = false;
     let sentSignature = '';
@@ -1181,7 +1194,7 @@ const mountKinetic = async (folium, container, ctx) => {
     const sendProject = (force = false) => {
         if (!frame.contentWindow) return;
         const vp = viewport();
-        const signature = `${JSON.stringify(project)}|${vp.width}x${vp.height}`;
+        const signature = `${JSON.stringify(project)}|${vp.width}x${vp.height}|${vp.renderShort}`;
         if (!force && signature === sentSignature) return;
         sentSignature = signature;
         post({
@@ -1195,6 +1208,11 @@ const mountKinetic = async (folium, container, ctx) => {
             frameCap: 'off',
         });
     };
+
+    // 窗口尺寸或系统缩放变了：重发一次工程，让渲染页按新的物理短边重建画布。
+    const onResize = () => { try { sendProject(true); } catch { /* 舞台已卸载 */ } };
+    window.addEventListener('resize', onResize);
+    disposers.push(() => window.removeEventListener('resize', onResize));
 
     const postSeek = (time) => {
         if (!frame.contentWindow) return;
