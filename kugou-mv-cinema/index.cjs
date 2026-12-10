@@ -1019,6 +1019,19 @@ function biliHeaders(extra) {
   };
 }
 
+/** 本机代理转发到 CDN 用的头：只补 UA / Referer / Range，不带登录态。
+ *  取流那一步（playurl）才需要 cookie，CDN 地址本身已签名，只看 Referer / UA。 */
+function biliCdnHeaders(range) {
+  const headers = {
+    'User-Agent': UA,
+    Referer: 'https://www.bilibili.com/',
+    // 别让上游自作主张压缩：Range + gzip 混在一起播放器会拿到半截
+    'Accept-Encoding': 'identity',
+  };
+  if (range) headers.Range = range;
+  return headers;
+}
+
 /** B 站画质档位：qn → 名字。会员档没大会员时平台会自己降级返回。 */
 const BILI_QN = {
   127: { label: '8K', member: true },
@@ -1144,10 +1157,14 @@ function biliDurationSec(text) {
 function ensureBiliProxy() {
   if (biliProxyBase) return Promise.resolve(biliProxyBase);
   return new Promise((resolve, reject) => {
+    // 一次性口令：每次起代理现生成，只放进交给本模组渲染层的地址里，不落盘、不写日志。
+    // 本机其他网页即便扫到端口，路径对不上就 404，拿不到任何转发。
+    const token = crypto.randomBytes(24).toString('hex');
+    const route = `/bili/${token}`;
     const server = http.createServer((req, res) => {
       try {
         const url = new URL(req.url, 'http://127.0.0.1');
-        if (url.pathname !== '/bili') {
+        if (url.pathname !== route) {
           res.writeHead(404);
           res.end();
           return;
@@ -1158,11 +1175,7 @@ function ensureBiliProxy() {
           res.end();
           return;
         }
-        const headers = biliHeaders();
-        delete headers.Origin;
-        if (req.headers.range) headers.Range = req.headers.range;
-        // 别让上游自作主张压缩：Range + gzip 混在一起播放器会拿到半截
-        headers['Accept-Encoding'] = 'identity';
+        const headers = biliCdnHeaders(req.headers.range);
         let headSent = false;
         const upstream = https.request(target, { headers, method: 'GET' }, (up) => {
           const out = { ...up.headers };
@@ -1211,7 +1224,7 @@ function ensureBiliProxy() {
     server.on('error', reject);
     server.listen(0, '127.0.0.1', () => {
       biliProxy = server;
-      biliProxyBase = `http://127.0.0.1:${server.address().port}/bili`;
+      biliProxyBase = `http://127.0.0.1:${server.address().port}${route}`;
       resolve(biliProxyBase);
     });
   });
