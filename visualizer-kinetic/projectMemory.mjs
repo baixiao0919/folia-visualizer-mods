@@ -332,8 +332,12 @@ export const writeGlobalPrefs = (patch) => {
 const EXPORT_PREFS_KEY = 'kinetic_export_prefs';
 /** 归「全局导出设置」管的那几项；导出范围（rngFrom/rngTo）不在里面，每首各选。 */
 const EXPORT_FIELDS = ['aspect', 'res', 'fps', 'keyBg', 'centerFree', 'centerDir'];
+/** 播放效果：只影响播放页的画布短边与出帧上限，跟导出锁无关，永远跨歌记住。 */
+const PLAYBACK_FIELDS = ['playRes', 'playFps'];
+const PLAYBACK_RES = [1080, 1440, 2160];
+const PLAYBACK_FPS = [24, 30, 60];
 /** 默认锁：用户抱怨的就是「换一首歌又恢复默认」，新装也按记住处理，要临时改就取消勾选。 */
-let exportPrefs = { lock: true, aspect: '16:9', res: 1080, fps: 24, keyBg: 'off', centerFree: false, centerDir: 'tb' };
+let exportPrefs = { lock: true, aspect: '16:9', res: 1080, fps: 24, keyBg: 'off', centerFree: false, centerDir: 'tb', playRes: 1440, playFps: 60 };
 let exportPrefsTimer = null;
 
 export const readExportPrefs = () => ({ ...exportPrefs });
@@ -367,6 +371,15 @@ export const writeExportPrefs = (patch) => {
   if (patch.lock !== undefined) {
     const next = patch.lock !== false;
     if (exportPrefs.lock !== next) { exportPrefs.lock = next; changed = true; }
+  }
+  // 播放效果不属于导出锁：用户换不换歌都要沿用，先落这两项。
+  for (const key of PLAYBACK_FIELDS) {
+    if (patch[key] === undefined) continue;
+    const raw = Number(patch[key]);
+    const next = key === 'playRes'
+      ? (PLAYBACK_RES.includes(raw) ? raw : 1440)
+      : (PLAYBACK_FPS.includes(raw) ? raw : 60);
+    if (exportPrefs[key] !== next) { exportPrefs[key] = next; changed = true; }
   }
   if (isExportLockOn()) {
     for (const key of EXPORT_FIELDS) {

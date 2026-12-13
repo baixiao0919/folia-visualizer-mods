@@ -13,7 +13,7 @@
 // 点开后是一层自建全屏浮层。原版单文件版 editor.html 同样走 srcdoc，
 // 打开时把当前歌词与已存工程注进去，改动经 BroadcastChannel 回到这里，再转给渲染页。
 
-import { applyGlobalPrefs, initProjectMemory, isLiteHost, readKineticProject, readKineticProjectMany } from './projectMemory.mjs';
+import { applyGlobalPrefs, initProjectMemory, isLiteHost, readExportPrefs, readKineticProject, readKineticProjectMany } from './projectMemory.mjs';
 import { mountEditorOverlay } from './editorPage.mjs';
 import { renderHtml } from './renderPage.mjs';
 
@@ -1149,6 +1149,18 @@ const mountKinetic = async (folium, container, ctx) => {
         if (!params.colors) project.colors = saved.colors;
     }
 
+    /*
+     * 下面的「导出」区只给导出用：比例、分辨率、fps、绿幕/黑底、留中。
+     * 播放页的构图按屏幕、清晰度按「播放效果」；这几项混进播放工程就会
+     * 变成「改导出 fps 播放也跟着变」，所以推给渲染页前统一剥掉。
+     */
+    const PLAYBACK_EXPORT_ONLY = ['aspect', 'res', 'fps', 'keyBg', 'centerFree', 'centerDir'];
+    const playbackProjectOf = (source) => {
+        const out = { ...(source || {}) };
+        for (const key of PLAYBACK_EXPORT_ONLY) delete out[key];
+        return out;
+    };
+
     const viewport = () => {
         const rect = typeof container.getBoundingClientRect === 'function' ? container.getBoundingClientRect() : null;
         const cssW = Math.max(1, Math.round((rect && rect.width) || container.clientWidth || window.innerWidth));
@@ -1157,16 +1169,16 @@ const mountKinetic = async (folium, container, ctx) => {
         const dpr = Math.min(2, window.devicePixelRatio || 1);
         /*
          * 渲染短边：按这块舞台实际占多少物理像素出画，不再固定 540。
-         *
-         * 之前的 540 是给手机留的性能红线，桌面端也被一并按住了 —— 1080p 上
-         * 960×540 的画布放大 2 倍，2K 上放大更多，表现就是「操作台清楚、播放页糊」。
-         * 手机（Lite）仍然 540；桌面按物理短边给，上限 1440（约 2560×1440）。
+         * 手机（Lite）仍然 540；桌面按「播放效果」里选的 1080/1440/2160 出画。
          */
-        const physicalShort = Math.min(cssW, cssH) * dpr;
+        const quality = readExportPrefs();
+        const wantedRes = Number(quality.playRes);
         const renderShort = isLiteHost()
             ? 540
-            : Math.max(540, Math.min(1440, Math.round(physicalShort)));
-        return { width: cssW, height: cssH, dpr, renderShort };
+            : ([1080, 1440, 2160].includes(wantedRes) ? wantedRes : 1440);
+        const wantedFps = Number(quality.playFps);
+        const playFps = [24, 30, 60].includes(wantedFps) ? wantedFps : 60;
+        return { width: cssW, height: cssH, dpr, renderShort, playFps };
     };
 
     let ready = false;
@@ -1194,18 +1206,18 @@ const mountKinetic = async (folium, container, ctx) => {
     const sendProject = (force = false) => {
         if (!frame.contentWindow) return;
         const vp = viewport();
-        const signature = `${JSON.stringify(project)}|${vp.width}x${vp.height}|${vp.renderShort}`;
+        const nextProject = playbackProjectOf(project);
+        const signature = `${JSON.stringify(nextProject)}|${vp.width}x${vp.height}|${vp.renderShort}|${vp.playFps}`;
         if (!force && signature === sentSignature) return;
         sentSignature = signature;
         post({
             type: 'project',
             songKey,
-            project,
+            project: nextProject,
             viewport: vp,
             time: ctx.lyricTime.get(),
             playing: !ctx.isPaused(),
-            // 模组拿不到宿主的「帧率上限」设置，交给引擎贴屏幕刷新率跑。
-            frameCap: 'off',
+            frameCap: vp.playFps,
         });
     };
 
@@ -1285,6 +1297,13 @@ const mountKinetic = async (folium, container, ctx) => {
         channel.onmessage = (event) => {
             const data = event.data;
             if (!data) return;
+            // 播放效果只改画布/帧率，不属于任何一首的排版：不做过关校验，收到就重推。
+            if (data.type === 'playback-quality') {
+                const vp = viewport();
+                post({ type: 'frameRate', frameCap: vp.playFps });
+                sendProject(true);
+                return;
+            }
             // 键可能对不上（舞台的 song 没 id、播放状态的有）：键相等，或歌词正文相同，都算同一首。
             const keyHit = songKeys.includes(String(data.songKey));
             const lyrHit = sameLyrics(
