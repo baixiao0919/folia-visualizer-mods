@@ -32,5 +32,5 @@ MP4 导出与字体本地导入依赖浏览器的 File System 接口，本模组
 
 ## 本仓库自写的部分
 
-`client.mjs`、`editorPage.mjs`、`renderPage.mjs`、`editorBridge.mjs`、`projectMemory.mjs`
+`client.mjs`、`editorPage.mjs`、`renderPage.mjs`、`editorBridge.mjs`、`projectMemory.mjs`、`projectMemory-v2.mjs`
 与 `jizura/editor-host.js` 是本模组自写的宿主侧胶水代码，随本仓库的许可发布。

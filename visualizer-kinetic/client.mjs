@@ -13,7 +13,7 @@
 // 点开后是一层自建全屏浮层。原版单文件版 editor.html 同样走 srcdoc，
 // 打开时把当前歌词与已存工程注进去，改动经 BroadcastChannel 回到这里，再转给渲染页。
 
-import { applyGlobalPrefs, initProjectMemory, isLiteHost, readExportPrefs, readKineticProject, readKineticProjectMany } from './projectMemory.mjs';
+import { applyGlobalPrefs, initProjectMemory, isLiteHost, readExportPrefs, readKineticProject, readKineticProjectMany } from './projectMemory-v2.mjs';
 import { mountEditorOverlay } from './editorPage.mjs';
 import { renderHtml } from './renderPage.mjs';
 

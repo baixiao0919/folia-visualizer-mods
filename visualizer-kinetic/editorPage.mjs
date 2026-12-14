@@ -19,7 +19,7 @@ import {
     writeExportPrefs,
     writeGlobalPrefs,
     writeKineticProjectMany,
-} from './projectMemory.mjs';
+} from './projectMemory-v2.mjs';
 import { editorHtml } from './editorPageHtml.mjs';
 
 /** 页内相对资源（./editor-host.js 等）的落点：模组自己目录下的 jizura/。 */
