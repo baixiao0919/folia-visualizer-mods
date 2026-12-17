@@ -1,0 +1,16 @@
+{
+  "folium": 2,
+  "folia": ">=0.8.0",
+  "id": "mv-export-button",
+  "name": "MV 下载",
+  "version": "1.0.0",
+  "author": "baixiao",
+  "description": "播放条底部胶囊里的通用 MV 下载按钮：支持 1080P / 1440P / 4K × 30 / 60，可按歌词句截取，设置里预选保存目录；文字PV 激活时自动让位。桌面端，本机 ffmpeg 合音。",
+  "client": "client.mjs",
+  "main": "index.cjs",
+  "permissions": [
+    "render.export",
+    "filesystem.data",
+    "playback.read"
+  ]
+}
