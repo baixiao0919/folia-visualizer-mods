@@ -728,7 +728,7 @@ const activate = (folium) => {
     settingsHandle = folium.registries?.settingsSections?.register?.({
       id: 'mv-export',
       label: { 'zh-CN': 'MV 下载', en: 'MV download' },
-      description: { 'zh-CN': '通用 MV 下载按钮的 ffmpeg 路径与导出位置。', en: 'ffmpeg path and export destination for the MV download button.' },
+      description: { 'zh-CN': '通用 MV 下载按钮的 ffmpeg 路径。', en: 'ffmpeg path for the MV download button.' },
       settings: [
         {
           key: 'ffmpegPath',
