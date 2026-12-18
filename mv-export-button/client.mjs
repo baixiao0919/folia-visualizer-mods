@@ -1,57 +1,61 @@
 // mods/mv-export-button/client.mjs
-// 通用 MV 下载：在播放条底部胶囊里放一枚下载按钮。
-// 文字PV 激活时整枚按钮静默隐藏，把位置让给文字PV 自己的下载键。
-
-const MOD_ID = 'mv-export-button';
-const TEXT_PV_MODE = 'mod:visualizer-kinetic:kinetic';
-const PRIVATE_V2_PREFIX = 'mod:visualizer-kinetic-v2';
-
-/** 文字PV 2.0 还在自用迭代，不对外露面：命中它时这枚按钮直接不出现。 */
-const isPrivateV2 = (mode) => typeof mode === 'string' && mode.startsWith(PRIVATE_V2_PREFIX);
-
-/**
- * Folia 主进程的导出进度只发给渲染层，这里借 preload 的 onExportProgress 接住。
- * 只认本模组发起的导出，别的模组导出不碰。
- */
-const subscribeExportProgress = () => {
-  try {
-    const api = window.electron && window.electron.mods;
-    if (!api || typeof api.onExportProgress !== 'function') return () => {};
-    const off = api.onExportProgress((progress) => {
-      if (!progress || progress.modId !== MOD_ID) return;
-      const raw = Number(progress.percent) || 0;
-      if (progress.phase === 'waiting') {
-        // 文字PV 的节奏：引擎还在预热就继续转圈，不先摆 0% 让人以为卡住。
-        setState('busy', '');
-      } else if (progress.phase === 'rendering') {
-        if (raw <= 0.2) { setState('busy', ''); return; }
-        const pct = Math.max(1, Math.min(100, Math.round(raw)));
-        if (pct < 100) setState('pct', `${pct}%`);
-      } else if (progress.phase === 'done') {
-        setState('pct', '100%');
-      } else if (progress.phase === 'error') {
-        setState('fail', '');
-      } else if (progress.phase === 'cancelled') {
-        setState('idle', '');
-      }
-    });
-    return typeof off === 'function' ? off : () => {};
-  } catch {
-    return () => {};
-  }
-};
+// 通用 MV 下载：在播放条底部放一枚下载按钮。
+// 文字PV 家族激活时整枚按钮静默隐藏，把位置让给文字PV 自己的下载键。
 
 /** 同时只保留一个浮窗实例，避免播放条收起又展开后叠出第二个。 */
 let openPopover = null;
 
-const QUALITIES = [
-  { id: '1080p30', label: '1080P · 30', width: 1920, height: 1080, fps: 30 },
-  { id: '1080p60', label: '1080P · 60', width: 1920, height: 1080, fps: 60 },
-  { id: '1440p30', label: '1440P · 30', width: 2560, height: 1440, fps: 30 },
-  { id: '1440p60', label: '1440P · 60', width: 2560, height: 1440, fps: 60 },
-  { id: '4k30', label: '4K · 30', width: 3840, height: 2160, fps: 30 },
-  { id: '4k60', label: '4K · 60', width: 3840, height: 2160, fps: 60 },
+const RATIOS = [
+  { id: '16:9', label: '16:9', hint: '', enHint: '', ratio: 16 / 9, portrait: false },
+  { id: '9:16', label: '9:16', hint: '竖屏', enHint: 'portrait', ratio: 16 / 9, portrait: true },
+  { id: '4:3', label: '4:3', hint: '', enHint: '', ratio: 4 / 3, portrait: false },
+  { id: '3:4', label: '3:4', hint: '竖屏', enHint: 'portrait', ratio: 4 / 3, portrait: true },
+  { id: '1:1', label: '1:1', hint: '', enHint: '', ratio: 1, portrait: false },
+  { id: '4:5', label: '4:5', hint: '竖屏', enHint: 'portrait', ratio: 5 / 4, portrait: true },
+  { id: '21:9', label: '21:9', hint: '', enHint: '', ratio: 21 / 9, portrait: false },
 ];
+
+const SIZES = [
+  { id: '1080p', label: '1080P', short: 1080 },
+  { id: '1440p', label: '1440P', short: 1440 },
+  { id: '4k', label: '4K', short: 2160 },
+];
+
+const FPS = [30, 60];
+
+const ratioById = (id) => RATIOS.find((item) => item.id === id) || RATIOS[0];
+
+const sizeById = (id) => SIZES.find((item) => item.id === id) || SIZES[0];
+
+/** 短边固定，长边按比例算；横屏比例保持横版，竖屏比例保持竖版。 */
+const dimensionsFor = (aspect, shortSide) => {
+  const long = Math.round(shortSide * ratioById(aspect).ratio);
+  return ratioById(aspect).portrait
+    ? { width: shortSide, height: long }
+    : { width: long, height: shortSide };
+};
+
+/** 宿主导出上限是 3840×2160；按实际像素判断，避免竖屏长边被截成别的比例。 */
+const isQualityAvailable = (aspect, sizeId) => {
+  const dims = dimensionsFor(aspect, sizeById(sizeId).short);
+  return dims.width <= 3840 && dims.height <= 2160;
+};
+const maxSizeFor = (aspect) => SIZES.filter((size) => isQualityAvailable(aspect, size.id)).pop() || SIZES[0];
+
+const qualityFor = (aspect, sizeId, fps) => {
+  const size = sizeById(sizeId);
+  const dims = dimensionsFor(aspect, size.short);
+  const tag = `${String(aspect).replace(':', 'x')} · ${size.label} · ${fps}`;
+  return {
+    id: `${aspect}-${sizeId}-${fps}`,
+    aspect,
+    label: `${aspect} · ${size.label} · ${fps}`,
+    fileTag: tag,
+    width: dims.width,
+    height: dims.height,
+    fps,
+  };
+};
 
 const ICON_DOWNLOAD = '<svg aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4.2v8.6"/><path d="M8.6 9.6L12 13l3.4-3.4"/><path d="M5.2 15.4v3.1c0 .8.6 1.4 1.4 1.4h10.8c.8 0 1.4-.6 1.4-1.4v-3.1"/></svg>';
 const ICON_SPIN = '<svg aria-hidden="true" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 4.2a7.8 7.8 0 1 1-5.52 2.28"><animateTransform attributeName="transform" type="rotate" from="0 12 12" to="360 12 12" dur="0.9s" repeatCount="indefinite"/></path></svg>';
@@ -74,13 +78,14 @@ const toast = (folium, text, type = 'info') => {
   try { folium.ui?.toast?.(text, { type }); } catch { /* 没有 toast 就静默 */ }
 };
 
-const isTextPv = (folium) => {
+/**
+ * 文字PV 整个家族（含自用迭代版）都在台时让出按钮位置。
+ * 只按公开的模式前缀判断，不在代码里绑定任何一个具体实验模组的 id。
+ */
+const isKineticFamily = (folium) => {
   try {
     const mode = folium.visualizer?.getMode?.();
-    return typeof mode === 'string' && (
-      mode === TEXT_PV_MODE
-      || (mode.startsWith('mod:visualizer-kinetic:') && !mode.startsWith('mod:visualizer-kinetic-v2'))
-    );
+    return typeof mode === 'string' && mode.startsWith('mod:visualizer-kinetic');
   } catch {
     return false;
   }
@@ -130,6 +135,15 @@ const base64OfBlob = (blob) => new Promise((resolve, reject) => {
   reader.readAsDataURL(blob);
 });
 
+/** 不让取音频/上传分片把按钮永远卡在转圈；超时就按无声版继续。 */
+const waitWithTimeout = (promise, ms, fallback) => new Promise((resolve) => {
+  const timer = setTimeout(() => resolve(fallback), ms);
+  promise.then(
+    (value) => { clearTimeout(timer); resolve(value); },
+    (error) => { clearTimeout(timer); resolve({ ok: false, reason: String(error?.message || error) }); },
+  );
+});
+
 /*
  * 音频来源就是播放页的 <audio>。folia-mod:// 支持 Range，分 6 路并行取；
  * 远端流不支持 Range 时退回整段 fetch，避免只拿到两个字节。
@@ -163,9 +177,15 @@ const fetchAudioBlob = async (folium) => {
     const probe = await grab('bytes=0-1');
     const total = Number((probe.headers.get('content-range') || '').split('/')[1] || 0);
     if (!total) {
-      const full = await fetch(src, { cache: 'no-store' });
-      if (!full.ok) throw new Error(`audio ${full.status}`);
-      blob = await full.blob();
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 45000);
+      try {
+        const full = await fetch(src, { cache: 'no-store', signal: ctl.signal });
+        if (!full.ok) throw new Error(`audio ${full.status}`);
+        blob = await full.blob();
+      } finally {
+        clearTimeout(timer);
+      }
     } else {
       const chunk = 2 * 1024 * 1024;
       const starts = [];
@@ -212,9 +232,7 @@ const sendAudio = async (folium, blob) => {
  */
 const startExport = async (folium, quality, options = {}) => {
   if (state.state === 'busy') return;
-  let mode = '';
-  try { mode = String(folium.visualizer?.getMode?.() || ''); } catch { /* 忽略 */ }
-  if (isPrivateV2(mode) || isTextPv(folium)) return;
+  if (isKineticFamily(folium)) return;
   setState('busy', '');
 
   const song = songTitle(folium);
@@ -249,9 +267,13 @@ const startExport = async (folium, quality, options = {}) => {
 
   let video = null;
   let audio = null;
+  const audioWait = waitWithTimeout(audioPromise, 60000, { ok: false, reason: 'audio-timeout' });
   try {
-    video = await exportPromise;
-    audio = await audioPromise;
+    video = await exportPromise.catch((error) => ({ ok: false, error: String(error?.message || error) }));
+    audio = await audioWait;
+    if (audio?.reason === 'audio-timeout') {
+      try { await folium.rpc.call('audio-abort', {}); } catch { /* 忽略 */ }
+    }
   } catch (error) {
     setState('fail', '');
     toast(folium, `导出失败：${String(error?.message || error)}`, 'error');
@@ -271,14 +293,11 @@ const startExport = async (folium, quality, options = {}) => {
   if (audio?.ok && audio.path) {
     try {
       const muxed = await folium.rpc.call('mux', {
-        videoPath: video.outputPath,
-        audioPath: audio.path,
         startSec,
         durationSec: Number(video.durationSec) || 0,
         title: song,
-        quality: quality.label,
+        quality: quality.fileTag || quality.label,
         ffmpegPath: options.ffmpegPath || '',
-        outputDir: options.outputDir || '',
       });
       if (muxed?.ok && muxed.path) {
         finalPath = muxed.path;
@@ -311,7 +330,7 @@ const QUALITY_STYLE = [
  * 底部胶囊弹出层：六档分辨率/帧率，外加「从当前位置」开关。
  * 挂在 body 的 fixed 层，不写宿主胶囊内部结构。
  */
-const createPopover = (button, folium, onPick, getFfmpegPath, getOutputDir) => {
+const createPopover = (button, folium, onPick, getFfmpegPath, getAspect, setAspect) => {
   let root = null;
   let keydown = null;
   let onResize = null;
@@ -394,13 +413,21 @@ const createPopover = (button, folium, onPick, getFfmpegPath, getOutputDir) => {
     const durationSec = (() => {
       try { return Number(folium.playback.getState().duration) || 0; } catch { return 0; }
     })();
-    rangeTip.textContent = lines.length ? `全曲 ${fmtClock(durationSec)}` : '没有读到歌词，按全曲导出';
+    rangeTip.textContent = lines.length ? `默认当前句 · 全曲 ${fmtClock(durationSec)}` : '没有读到歌词，按全曲导出';
     rangeTitle.append(document.createTextNode('从哪句到哪句'), rangeTip);
 
     const startSel = document.createElement('select');
     const endSel = document.createElement('select');
     startSel.style.cssText = SELECT_STYLE;
     endSel.style.cssText = SELECT_STYLE;
+
+    const currentSec = (() => {
+      try { return Number(folium.playback.getState().position) || 0; } catch { return 0; }
+    })();
+    let currentIndex = lines.findIndex((line) => currentSec >= line.startTime && currentSec < line.endTime);
+    if (currentIndex < 0 && lines.length) {
+      currentIndex = lines.reduce((found, line, index) => (line.startTime <= currentSec ? index : found), -1);
+    }
 
     const fill = (sel, kind) => {
       const all = document.createElement('option');
@@ -415,7 +442,8 @@ const createPopover = (button, folium, onPick, getFfmpegPath, getOutputDir) => {
         option.title = line.text;
         sel.appendChild(option);
       });
-      sel.value = '-1';
+      // 默认当前句：整首导出在宿主里是按帧逐张截，长歌要几十分钟，不能再让用户一进来就点全曲。
+      sel.value = currentIndex >= 0 ? String(currentIndex) : '-1';
     };
     fill(startSel, 'start');
     fill(endSel, 'end');
@@ -428,6 +456,7 @@ const createPopover = (button, folium, onPick, getFfmpegPath, getOutputDir) => {
 
     const rangeHint = document.createElement('div');
     rangeHint.style.cssText = 'margin-top:4px;color:rgba(244,244,245,.38);font-size:10px;line-height:1.4;min-height:14px;';
+    let fullConfirm = false;
 
     const selectedRange = () => {
       const startIndex = Number(startSel.value);
@@ -440,6 +469,7 @@ const createPopover = (button, folium, onPick, getFfmpegPath, getOutputDir) => {
     };
 
     const refreshHint = () => {
+      fullConfirm = false;
       const picked = selectedRange();
       if (picked.from && picked.to && picked.to.endTime <= picked.from.startTime) {
         rangeHint.textContent = '结束句不能早于或等于起始句';
@@ -448,7 +478,8 @@ const createPopover = (button, folium, onPick, getFfmpegPath, getOutputDir) => {
       }
       rangeHint.style.color = 'rgba(244,244,245,.38)';
       if (!picked.from && !picked.to) {
-        rangeHint.textContent = '整首导出';
+        rangeHint.textContent = '整首导出，长歌会比较慢，建议按句选择';
+        rangeHint.style.color = 'rgba(251,191,36,.8)';
       } else {
         const from = picked.from ? fmtClock(picked.from.startTime) : '0:00';
         const to = picked.to ? fmtClock(picked.to.endTime) : (durationSec ? fmtClock(durationSec) : '结尾');
@@ -464,35 +495,115 @@ const createPopover = (button, folium, onPick, getFfmpegPath, getOutputDir) => {
     refreshHint();
 
 
-    const grid = document.createElement('div');
-    grid.style.cssText = 'display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;';
-    QUALITIES.forEach((q) => {
+    let aspect = ratioById(typeof getAspect === 'function' ? getAspect() : '16:9').id;
+
+    const ratioBox = document.createElement('div');
+    ratioBox.style.cssText = 'margin-bottom:10px;';
+    const ratioTitle = document.createElement('div');
+    ratioTitle.textContent = '画面比例';
+    ratioTitle.style.cssText = 'color:rgba(244,244,245,.62);font-size:10px;margin-bottom:5px;';
+    const ratioRow = document.createElement('div');
+    ratioRow.style.cssText = 'display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;';
+    const ratioButtons = [];
+    const paintRatios = () => {
+      ratioButtons.forEach((b) => {
+        const active = b.dataset.ratio === aspect;
+        b.style.background = active ? 'rgba(139,92,246,.30)' : 'rgba(255,255,255,.055)';
+        b.style.borderColor = active ? 'rgba(167,139,250,.75)' : 'rgba(255,255,255,.10)';
+        b.style.color = active ? '#ffffff' : '#f4f4f5';
+      });
+      const picked = ratioById(aspect);
+      const label = `${picked.label}${picked.hint ? ` ${picked.hint}` : ''}`;
+      const maxSize = maxSizeFor(aspect);
+      ratioHint.textContent = `${label}${maxSize.id === '4k' ? '' : ` · 最高 ${maxSize.label}`}`;
+    };
+    RATIOS.forEach((item) => {
       const b = document.createElement('button');
       b.type = 'button';
-      b.textContent = q.label;
-      b.style.cssText = QUALITY_STYLE;
-      b.addEventListener('mouseenter', () => { b.style.background = 'rgba(255,255,255,.12)'; b.style.borderColor = 'rgba(255,255,255,.22)'; });
-      b.addEventListener('mouseleave', () => { b.style.background = 'rgba(255,255,255,.055)'; b.style.borderColor = 'rgba(255,255,255,.10)'; });
+      b.textContent = `${item.label}${item.hint ? ` ${item.hint}` : ''}`;
+      b.title = `${item.label}${item.hint ? ` ${item.hint}` : ''}`;
+      b.dataset.ratio = item.id;
+      b.style.cssText = [
+        'min-width:0', 'height:30px', 'padding:0 3px',
+        'border:1px solid rgba(255,255,255,.10)', 'border-radius:8px',
+        'background:rgba(255,255,255,.055)', 'color:#f4f4f5',
+        'font:600 11px/1 ui-sans-serif,system-ui,-apple-system,"PingFang SC",sans-serif',
+        'cursor:pointer', 'white-space:nowrap',
+        'transition:background .15s ease,border-color .15s ease,color .15s ease',
+      ].join(';');
       b.addEventListener('click', () => {
-        if (state.state === 'busy') return;
-        const picked = selectedRange();
-        if (picked.from && picked.to && picked.to.endTime <= picked.from.startTime) {
-          rangeHint.textContent = '结束句不能早于或等于起始句';
-          rangeHint.style.color = 'rgba(248,113,113,.9)';
-          return;
+        aspect = item.id;
+        if (typeof setAspect === 'function') {
+          try { setAspect(item.id); } catch { /* 设置写失败也还能导 */ }
         }
-        const rangeActive = Boolean(picked.from || picked.to);
-        close();
-        onPick(q, {
-          fromCurrent: rangeActive ? false : Boolean(fromCurrent.checked),
-          fromSec: picked.from ? picked.from.startTime : undefined,
-          toSec: picked.to ? picked.to.endTime : undefined,
-          ffmpegPath: getFfmpegPath(),
-          outputDir: getOutputDir ? getOutputDir() : '',
-        });
+        paintRatios();
+        refreshQualityAvailability();
       });
-      grid.appendChild(b);
+      ratioButtons.push(b);
+      ratioRow.appendChild(b);
     });
+    const ratioHint = document.createElement('div');
+    ratioHint.style.cssText = 'margin-top:4px;color:rgba(244,244,245,.38);font-size:10px;line-height:1.4;min-height:14px;';
+    ratioBox.append(ratioTitle, ratioRow, ratioHint);
+
+    const grid = document.createElement('div');
+    grid.style.cssText = 'display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;';
+    const qualityButtons = [];
+    let refreshQualityAvailability = () => {};
+
+    SIZES.forEach((size) => {
+      FPS.forEach((fps) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = `${size.label} · ${fps}`;
+        b.style.cssText = QUALITY_STYLE;
+        const refresh = () => {
+          const enabled = isQualityAvailable(aspect, size.id);
+          b.disabled = !enabled;
+          b.style.opacity = enabled ? '1' : '.38';
+          b.style.cursor = enabled ? 'pointer' : 'not-allowed';
+        };
+        qualityButtons.push(refresh);
+        b.addEventListener('mouseenter', () => {
+          if (b.disabled) return;
+          b.style.background = 'rgba(255,255,255,.12)';
+          b.style.borderColor = 'rgba(255,255,255,.22)';
+        });
+        b.addEventListener('mouseleave', () => {
+          b.style.background = 'rgba(255,255,255,.055)';
+          b.style.borderColor = 'rgba(255,255,255,.10)';
+        });
+        b.addEventListener('click', () => {
+          if (state.state === 'busy' || !isQualityAvailable(aspect, size.id)) return;
+          const picked = selectedRange();
+          if (picked.from && picked.to && picked.to.endTime <= picked.from.startTime) {
+            rangeHint.textContent = '结束句不能早于或等于起始句';
+            rangeHint.style.color = 'rgba(248,113,113,.9)';
+            return;
+          }
+          const rangeActive = Boolean(picked.from || picked.to);
+          if (!rangeActive && !fullConfirm) {
+            fullConfirm = true;
+            rangeHint.textContent = '整首导出在宿主里很慢，确定的话再点一次同一档';
+            rangeHint.style.color = 'rgba(251,191,36,.9)';
+            return;
+          }
+          const quality = qualityFor(aspect, size.id, fps);
+          close();
+          onPick(quality, {
+            fromCurrent: rangeActive ? false : Boolean(fromCurrent.checked),
+            fromSec: picked.from ? picked.from.startTime : undefined,
+            toSec: picked.to ? picked.to.endTime : undefined,
+            ffmpegPath: getFfmpegPath(),
+          });
+        });
+        grid.appendChild(b);
+      });
+    });
+
+    refreshQualityAvailability = () => { qualityButtons.forEach((fn) => fn()); };
+    paintRatios();
+    refreshQualityAvailability();
 
     const row = document.createElement('label');
     row.style.cssText = 'display:flex;align-items:center;gap:8px;margin-top:10px;color:rgba(244,244,245,.72);font-size:11px;cursor:pointer;user-select:none;';
@@ -520,7 +631,7 @@ const createPopover = (button, folium, onPick, getFfmpegPath, getOutputDir) => {
     foot.textContent = '导出当前歌词动画，自动合入本机音频；文字PV 激活时这枚按钮会让位。';
     foot.style.cssText = 'margin-top:9px;color:rgba(244,244,245,.44);font-size:10px;line-height:1.5;';
 
-    root.append(head, rangeBox, grid, row, foot);
+    root.append(head, rangeBox, ratioBox, grid, row, foot);
     // 浮窗是“钉住”的：宿主播放条收起、鼠标移进来都不关它。
     // 只认自己的关闭键、Esc，或点了一档分辨率。
     root.addEventListener('pointerdown', (event) => { event.stopPropagation(); });
@@ -573,28 +684,19 @@ const activate = (folium) => {
       const ffmpegInput = document.createElement('input');
       ffmpegInput.type = 'text';
       ffmpegInput.style.cssText = inputStyle;
-      ffmpegInput.placeholder = 'E:\\常用应用\\小丸工具箱rev190\\tools\\ffmpeg.exe';
+      ffmpegInput.placeholder = 'C:\\ffmpeg\\bin\\ffmpeg.exe';
       ffmpegField.appendChild(ffmpegInput);
 
-      const outField = field('导出文件夹', '以后导出的 MP4 都放到这里；留空则用 Folia Exports。');
-      const outRow = document.createElement('div');
-      outRow.style.cssText = 'display:flex;gap:7px;align-items:center;';
-      const outInput = document.createElement('input');
-      outInput.type = 'text';
-      outInput.readOnly = true;
-      outInput.style.cssText = `${inputStyle};flex:1 1 auto;`;
-      const pickBtn = document.createElement('button');
-      pickBtn.type = 'button';
-      pickBtn.textContent = '选择文件夹';
-      pickBtn.style.cssText = [
-        'flex:none', 'height:32px', 'padding:0 11px', 'border-radius:8px',
-        'border:1px solid color-mix(in srgb, currentColor 18%, transparent)',
-        'background:color-mix(in srgb, currentColor 8%, transparent)',
-        'color:inherit', 'font:inherit', 'font-size:11px', 'cursor:pointer',
-        'white-space:nowrap',
-      ].join(';');
-      outRow.append(outInput, pickBtn);
-      outField.appendChild(outRow);
+      const ratioField = field('默认画面比例', '16:9、9:16 竖屏、4:3、3:4 竖屏、1:1、4:5 竖屏、21:9；宿主导出上限 3840×2160，9:16 最高 1080P，3:4 / 4:5 / 21:9 最高 1440P。');
+      const ratioSelect = document.createElement('select');
+      ratioSelect.style.cssText = `${inputStyle};cursor:pointer;`;
+      RATIOS.forEach((item) => {
+        const option = document.createElement('option');
+        option.value = item.id;
+        option.textContent = `${item.label}${item.hint ? ` ${item.hint}` : ''}`;
+        ratioSelect.appendChild(option);
+      });
+      ratioField.appendChild(ratioSelect);
 
 
       const values = () => {
@@ -603,8 +705,7 @@ const activate = (folium) => {
       const sync = () => {
         const current = values();
         ffmpegInput.value = String(current.ffmpegPath || '');
-        outInput.value = String(current.outputDir || '');
-        outInput.placeholder = '默认：Folia Exports';
+        ratioSelect.value = ratioById(String(current.aspect || '')).id;
       };
       const saveFfmpeg = () => {
         const next = cleanPath(ffmpegInput.value);
@@ -612,26 +713,13 @@ const activate = (folium) => {
       };
       ffmpegInput.addEventListener('change', saveFfmpeg);
       ffmpegInput.addEventListener('blur', saveFfmpeg);
-
-      pickBtn.addEventListener('click', async () => {
-        pickBtn.disabled = true;
-        pickBtn.textContent = '选择中…';
-        try {
-          const picked = await folium.rpc.call('pick-output-dir', { current: values().outputDir || '' });
-          if (picked?.ok && picked.path) {
-            ctx.settings.set({ outputDir: cleanPath(picked.path) });
-            sync();
-          }
-        } catch (error) {
-          toast(folium, `选择文件夹失败：${String(error?.message || error)}`, 'error');
-        } finally {
-          pickBtn.disabled = false;
-          pickBtn.textContent = '选择文件夹';
-        }
+      ratioSelect.addEventListener('change', () => {
+        ctx.settings.set({ aspect: ratioById(ratioSelect.value).id });
+        sync();
       });
 
       const off = ctx.settings.onChange(sync);
-      box.append(ffmpegField, outField);
+      box.append(ffmpegField, ratioField);
       container.appendChild(box);
       sync();
       return () => { try { off(); } catch { /* 忽略 */ } };
@@ -640,23 +728,32 @@ const activate = (folium) => {
     settingsHandle = folium.registries?.settingsSections?.register?.({
       id: 'mv-export',
       label: { 'zh-CN': 'MV 下载', en: 'MV download' },
-      description: { 'zh-CN': '通用 MV 下载按钮的 ffmpeg 路径与导出文件夹。', en: 'ffmpeg path and export folder for the MV download button.' },
+      description: { 'zh-CN': '通用 MV 下载按钮的 ffmpeg 路径与导出位置。', en: 'ffmpeg path and export destination for the MV download button.' },
       settings: [
         {
           key: 'ffmpegPath',
           type: 'text',
           label: { 'zh-CN': 'ffmpeg 路径（留空自动找）', en: 'ffmpeg path (empty = auto)' },
           description: { 'zh-CN': '只在本机合音时用；填 ffmpeg.exe 的完整路径。', en: 'Used locally to mux audio; full path to ffmpeg.exe.' },
-          placeholder: 'E:\\常用应用\\小丸工具箱rev190\\tools\\ffmpeg.exe',
+          placeholder: 'C:\\ffmpeg\\bin\\ffmpeg.exe',
           defaultValue: '',
         },
         {
-          key: 'outputDir',
-          type: 'text',
-          label: { 'zh-CN': '导出文件夹', en: 'Export folder' },
-          description: { 'zh-CN': '以后导出的 MP4 都放到这里；留空则用 Folia Exports。', en: 'All exported MP4 files go here; empty means Folia Exports.' },
-          placeholder: '默认：Folia Exports',
-          defaultValue: '',
+          key: 'aspect',
+          type: 'select',
+          label: { 'zh-CN': '默认画面比例', en: 'Default aspect ratio' },
+          description: {
+            'zh-CN': '16:9、9:16 竖屏、4:3、3:4 竖屏、1:1、4:5 竖屏、21:9；宿主导出上限 3840×2160，9:16 最高 1080P，3:4 / 4:5 / 21:9 最高 1440P。',
+            en: '16:9, 9:16 portrait, 4:3, 3:4 portrait, 1:1, 4:5 portrait, 21:9. Host export limit is 3840×2160: 9:16 tops at 1080P; 3:4, 4:5 and 21:9 top at 1440P.',
+          },
+          options: RATIOS.map((item) => ({
+            value: item.id,
+            label: {
+              'zh-CN': `${item.label}${item.hint ? ` ${item.hint}` : ''}`,
+              en: `${item.label}${item.enHint ? ` ${item.enHint}` : ''}`,
+            },
+          })),
+          defaultValue: '16:9',
         },
       ],
       settingsPanel,
@@ -666,9 +763,10 @@ const activate = (folium) => {
   }
 
   const readFfmpegPath = () => cleanPath(settingsHandle?.settings?.get?.()?.ffmpegPath || '');
-  const readOutputDir = () => cleanPath(settingsHandle?.settings?.get?.()?.outputDir || '');
-
-  const offProgress = subscribeExportProgress();
+  const readAspect = () => ratioById(String(settingsHandle?.settings?.get?.()?.aspect || '')).id;
+  const writeAspect = (value) => {
+    try { settingsHandle?.settings?.set?.({ aspect: ratioById(String(value || '')).id }); } catch { /* 忽略 */ }
+  };
 
   let handle = null;
   try {
@@ -717,17 +815,7 @@ const activate = (folium) => {
 
         const draw = (next, text) => {
           button.dataset.state = next;
-          const busy = next === 'busy' || next === 'pct';
-          button.disabled = busy;
-          if (next === 'pct') {
-            button.style.width = '30px';
-            button.style.height = '18px';
-            button.style.borderRadius = '9px';
-            button.style.fontSize = '9.5px';
-            button.style.letterSpacing = '0.2px';
-            button.textContent = text || '';
-            return;
-          }
+          button.disabled = next === 'busy';
           button.style.width = '22px';
           button.style.height = '22px';
           button.style.borderRadius = '7px';
@@ -741,9 +829,11 @@ const activate = (folium) => {
 
         const sync = () => {
           if (disposed) return;
-          let mode = '';
-          try { mode = String(folium.visualizer?.getMode?.() || ''); } catch { /* 忽略 */ }
-          const visible = !isPrivateV2(mode) && !isTextPv(folium);
+          // 宿主的导出是按当前播放页的歌词动画逐帧截的；主页的迷你条没有可视画面，导出会空转。
+          const inPlayer = (() => {
+            try { return window.location.hash.startsWith('#player'); } catch { return true; }
+          })();
+          const visible = inPlayer && !isKineticFamily(folium);
           hostEl.style.display = visible ? '' : 'none';
           if (!visible) closePop();
           if (visible) {
@@ -820,7 +910,7 @@ const activate = (folium) => {
 
         pop = createPopover(button, folium, (quality, options) => {
           void startExport(folium, quality, options);
-        }, readFfmpegPath, readOutputDir);
+        }, readFfmpegPath, readAspect, writeAspect);
 
         button.addEventListener('mouseenter', () => {
           if (!button.disabled && button.dataset.state === 'idle') button.style.background = 'rgba(127,127,127,.16)';
@@ -831,9 +921,7 @@ const activate = (folium) => {
         button.addEventListener('click', (event) => {
           event.preventDefault();
           event.stopPropagation();
-          let mode = '';
-          try { mode = String(folium.visualizer?.getMode?.() || ''); } catch { /* 忽略 */ }
-          if (button.disabled || isPrivateV2(mode) || isTextPv(folium)) return;
+          if (button.disabled || isKineticFamily(folium)) return;
           pop.open();
         });
 
@@ -851,6 +939,14 @@ const activate = (folium) => {
           if (anchor) resizeObserver.observe(anchor);
         }
         window.addEventListener('resize', place);
+        window.addEventListener('hashchange', sync);
+        let lastHash = window.location.hash;
+        const hashTimer = window.setInterval(() => {
+          if (window.location.hash !== lastHash) {
+            lastHash = window.location.hash;
+            sync();
+          }
+        }, 400);
         sync();
         startFollow();
 
@@ -865,6 +961,8 @@ const activate = (folium) => {
           // 浮窗自己有点击外部 / Esc / 关闭按钮三条退出路径。
           button.remove();
           window.removeEventListener('resize', place);
+          window.removeEventListener('hashchange', sync);
+          window.clearInterval(hashTimer);
         };
       },
     });
@@ -876,7 +974,6 @@ const activate = (folium) => {
   return () => {
     try { handle?.unregister?.(); } catch { /* 宿主收尾也会清 */ }
     try { settingsHandle?.unregister?.(); } catch { /* 忽略 */ }
-    try { offProgress(); } catch { /* 忽略 */ }
   };
 };
 

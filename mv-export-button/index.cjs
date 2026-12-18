@@ -7,16 +7,15 @@ const fs = require('node:fs');
 const fsp = fs.promises;
 const path = require('node:path');
 const { execFile, spawn } = require('node:child_process');
-const { app, dialog } = require('electron');
 
 const FFMPEG_NAME = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
 
-const exists = (candidate) => {
-  try { return fs.statSync(candidate).isFile(); } catch { return false; }
+const exists = async (candidate) => {
+  try { return (await fsp.stat(candidate)).isFile(); } catch { return false; }
 };
 
-const isDirectory = (candidate) => {
-  try { return fs.statSync(candidate).isDirectory(); } catch { return false; }
+const isDirectory = async (candidate) => {
+  try { return (await fsp.stat(candidate)).isDirectory(); } catch { return false; }
 };
 
 const sanitize = (name) => String(name || 'MV')
@@ -25,10 +24,10 @@ const sanitize = (name) => String(name || 'MV')
   .trim()
   .slice(0, 80) || 'MV';
 
-const uniquePath = (dir, base, ext) => {
+const uniquePath = async (dir, base, ext) => {
   let candidate = path.join(dir, `${base}${ext}`);
   let i = 1;
-  while (exists(candidate)) {
+  while (await exists(candidate)) {
     candidate = path.join(dir, `${base} (${i})${ext}`);
     i += 1;
   }
@@ -70,44 +69,34 @@ const findOnPath = () => new Promise((resolve) => {
   execFile(process.platform === 'win32' ? 'where' : 'which', ['ffmpeg'], { timeout: 8000, windowsHide: true }, (error, stdout) => {
     if (error) { resolve(null); return; }
     const first = String(stdout || '').split(/\r?\n/).map((line) => line.trim()).find(Boolean);
-    resolve(first && exists(first) ? first : null);
+    resolve(first || null);
   });
 });
 
+const probeCandidate = async (candidate) => {
+  if (typeof candidate !== 'string') return null;
+  const value = cleanPath(candidate);
+  if (!value || !(await exists(value))) return null;
+  const probe = await probeEncoders(value);
+  const encoder = encoderFor(probe);
+  return encoder ? { path: value, encoder } : null;
+};
+
 /**
- * 候选顺序：显式设置 > 环境变量 > Folia 自带完整 ffmpeg > 系统 PATH > 本机常见位置。
- * Folia 自带的 ffmpeg-audio 只有音频编码器，不能拿来合视频，probe 会把它筛掉。
+ * 只认三处：用户填的路径、FOLIA_FFMPEG_PATH、系统 PATH。
+ * 不猜 Folia 安装目录，也不带任何作者本机路径。
  */
 const resolveFfmpeg = async (explicit) => {
-  const explicitPath = cleanPath(explicit);
-  if (explicitPath && exists(explicitPath)) {
-    const probe = await probeEncoders(explicitPath);
-    const encoder = encoderFor(probe);
-    if (encoder) return { path: explicitPath, explicit: true, encoder };
-  }
+  const explicitHit = await probeCandidate(explicit);
+  if (explicitHit) return { ...explicitHit, explicit: true };
 
-  const candidates = [];
-  if (process.env.FOLIA_FFMPEG_PATH) candidates.push(cleanPath(process.env.FOLIA_FFMPEG_PATH));
-  try { candidates.push(path.join(app.getAppPath(), 'ffmpeg-8.1.2', FFMPEG_NAME)); } catch { /* app 未就绪 */ }
-  if (process.resourcesPath) candidates.push(path.join(process.resourcesPath, 'ffmpeg', FFMPEG_NAME));
-  candidates.push('E:\\常用应用\\小丸工具箱rev190\\tools\\ffmpeg.exe');
-  candidates.push('C:\\ffmpeg\\bin\\ffmpeg.exe');
-  candidates.push('D:\\ffmpeg\\bin\\ffmpeg.exe');
-  candidates.push('E:\\ffmpeg\\bin\\ffmpeg.exe');
-
-  for (const candidate of candidates) {
-    if (typeof candidate !== 'string' || !candidate || !exists(candidate)) continue;
-    const probe = await probeEncoders(candidate);
-    const encoder = encoderFor(probe);
-    if (encoder) return { path: candidate, explicit: false, encoder };
-  }
+  const fromEnv = await probeCandidate(process.env.FOLIA_FFMPEG_PATH);
+  if (fromEnv) return { ...fromEnv, explicit: false };
 
   const fromPath = await findOnPath();
-  if (fromPath) {
-    const probe = await probeEncoders(fromPath);
-    const encoder = encoderFor(probe);
-    if (encoder) return { path: fromPath, explicit: false, encoder };
-  }
+  const pathHit = await probeCandidate(fromPath);
+  if (pathHit) return { ...pathHit, explicit: false };
+
   return null;
 };
 
@@ -124,6 +113,8 @@ const runMux = (ffmpegPath, args) => new Promise((resolve) => {
 
 module.exports = function activate(api) {
   let audio = null;
+  let ownedAudio = '';
+  let ownedVideo = '';
   let disposed = false;
 
   const cleanupAudio = async (removeFile = true) => {
@@ -131,13 +122,14 @@ module.exports = function activate(api) {
     audio = null;
     if (!current) return;
     try { current.stream?.destroy(); } catch { /* 忽略 */ }
-    if (removeFile) {
+    if (removeFile && current.file) {
       try { await fsp.unlink(current.file); } catch { /* 已没 */ }
     }
   };
 
   const openAudio = async () => {
     await cleanupAudio(true);
+    ownedAudio = '';
     const dir = api.storage.paths.cache;
     await fsp.mkdir(dir, { recursive: true });
     const file = path.join(dir, `mv-audio-${Date.now()}-${Math.random().toString(16).slice(2, 8)}.bin`);
@@ -169,6 +161,7 @@ module.exports = function activate(api) {
     } catch (error) {
       api.log.error('write audio chunk failed', error);
       await cleanupAudio(true);
+      ownedAudio = '';
       return { ok: false, error: 'audio-write-failed' };
     }
   });
@@ -183,39 +176,25 @@ module.exports = function activate(api) {
       });
       const stat = await fsp.stat(current.file);
       audio = null;
+      ownedAudio = current.file;
       return { ok: true, path: current.file, bytes: stat.size };
     } catch (error) {
       api.log.error('finish audio temp failed', error);
       await cleanupAudio(true);
+      ownedAudio = '';
       return { ok: false, error: 'audio-end-failed' };
     }
   });
 
   api.rpc.handle('audio-abort', async () => {
     await cleanupAudio(true);
+    ownedAudio = '';
     return { ok: true };
-  });
-
-  /** 设置面板里的「选择文件夹」：主进程弹系统目录选择框，返回绝对路径。 */
-  api.rpc.handle('pick-output-dir', async (payload) => {
-    try {
-      const current = cleanPath(payload?.current);
-      const result = await dialog.showOpenDialog({
-        title: '选择 MV 导出文件夹',
-        defaultPath: current || app.getPath('videos'),
-        properties: ['openDirectory', 'createDirectory'],
-        buttonLabel: '选这个文件夹',
-      });
-      if (result.canceled) return { ok: false, cancelled: true, path: '' };
-      return { ok: true, path: result.filePaths?.[0] || '' };
-    } catch (error) {
-      api.log.error('pick output dir failed', error);
-      return { ok: false, error: String(error?.message || error) };
-    }
   });
 
   api.rpc.handle('export', async (payload) => {
     const spec = payload?.spec || {};
+    ownedVideo = '';
     try {
       const result = await api.render.exportVideo({
         codec: spec.codec === 'prores' ? 'prores' : 'vp9',
@@ -226,6 +205,7 @@ module.exports = function activate(api) {
         endSec: Math.max(0, Number(spec.endSec) || 0),
         background: spec.background === 'transparent' ? 'transparent' : 'theme',
       });
+      if (result?.ok && result.outputPath) ownedVideo = String(result.outputPath);
       return result;
     } catch (error) {
       api.log.error('render export failed', error);
@@ -233,26 +213,30 @@ module.exports = function activate(api) {
     }
   });
 
+  /**
+   * 只用 main 自己记下的两个临时文件，不信任渲染层传来的任何路径。
+   * 成品只写 exportVideo 默认的 Folia Exports 目录，不往任意目录写。
+   */
   api.rpc.handle('mux', async (payload) => {
-    const videoPath = String(payload?.videoPath || '');
-    const audioPath = String(payload?.audioPath || '');
-    if (!exists(videoPath) || !exists(audioPath)) return { ok: false, error: 'missing-input' };
+    const videoPath = ownedVideo;
+    const audioPath = ownedAudio;
+    if (!videoPath || !(await exists(videoPath))) return { ok: false, error: 'missing-input' };
+    if (!audioPath || !(await exists(audioPath))) return { ok: false, error: 'missing-audio' };
 
     const ffmpeg = await resolveFfmpeg(payload?.ffmpegPath);
     if (!ffmpeg) return { ok: false, error: 'ffmpeg-not-found' };
 
-    let dir = path.dirname(videoPath);
-    const requestedDir = cleanPath(payload?.outputDir);
-    if (requestedDir) {
-      try {
-        if (!isDirectory(requestedDir)) await fsp.mkdir(requestedDir, { recursive: true });
-        if (isDirectory(requestedDir)) dir = requestedDir;
-      } catch (error) {
-        api.log.warn('selected output dir unusable, falling back to Folia Exports', error);
-      }
+    const dir = path.join(api.paths.videos, 'Folia Exports');
+    try {
+      await fsp.mkdir(dir, { recursive: true });
+      if (!(await isDirectory(dir))) throw new Error('not-directory');
+    } catch (error) {
+      api.log.error('export destination unusable', error);
+      return { ok: false, error: 'destination-unusable' };
     }
+
     const base = `${sanitize(payload?.title)} - MV - ${sanitize(payload?.quality).replace(/\s+/g, '')}`;
-    const out = uniquePath(dir, base, '.mp4');
+    const out = await uniquePath(dir, base, '.mp4');
     const startSec = Math.max(0, Number(payload?.startSec) || 0);
     const durationSec = Math.max(0, Number(payload?.durationSec) || 0);
 
@@ -279,13 +263,18 @@ module.exports = function activate(api) {
     const result = await runMux(ffmpeg.path, args);
     if (result.code !== 0) {
       api.log.error(`mux failed: ${result.stderr}`);
+      try { await fsp.unlink(audioPath); } catch { /* 已没 */ }
+      ownedAudio = '';
       return { ok: false, error: 'mux-failed', detail: result.stderr.slice(-1200) };
     }
 
     try {
       const stat = await fsp.stat(out);
+      // 只清理自己刚生成的中间文件；渲染层给不出任何可删路径。
       await fsp.unlink(videoPath).catch(() => {});
       await fsp.unlink(audioPath).catch(() => {});
+      ownedVideo = '';
+      ownedAudio = '';
       return { ok: true, path: out, sizeBytes: stat.size, ffmpeg: ffmpeg.path };
     } catch (error) {
       api.log.error('stat mux output failed', error);
@@ -295,6 +284,8 @@ module.exports = function activate(api) {
 
   api.onDispose(() => {
     disposed = true;
+    ownedVideo = '';
+    ownedAudio = '';
     void cleanupAudio(true);
   });
 };
