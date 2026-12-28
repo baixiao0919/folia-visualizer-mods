@@ -83,15 +83,35 @@ const probeCandidate = async (candidate) => {
 };
 
 /**
- * 只认三处：用户填的路径、FOLIA_FFMPEG_PATH、系统 PATH。
- * 不猜 Folia 安装目录，也不带任何作者本机路径。
+ * 依次认：用户填的路径、FOLIA_FFMPEG_PATH、Folia 自己放 ffmpeg 的几个位置、系统 PATH。
+ * 加上宿主位置是为了用户把 ffmpeg 丢进 Folia 的 resources\ffmpeg 后能直接用。
  */
+const hostFfmpegCandidates = () => {
+  const out = [];
+  const push = (value) => { if (value) out.push(value); };
+  try {
+    if (process.resourcesPath) push(path.join(process.resourcesPath, 'ffmpeg', FFMPEG_NAME));
+  } catch { /* 忽略 */ }
+  try {
+    if (process.execPath) push(path.join(path.dirname(process.execPath), 'resources', 'ffmpeg', FFMPEG_NAME));
+  } catch { /* 忽略 */ }
+  try {
+    if (process.resourcesPath) push(path.join(process.resourcesPath, 'app.asar.unpacked', 'ffmpeg-8.1.2', FFMPEG_NAME));
+  } catch { /* 忽略 */ }
+  return out;
+};
+
 const resolveFfmpeg = async (explicit) => {
   const explicitHit = await probeCandidate(explicit);
   if (explicitHit) return { ...explicitHit, explicit: true };
 
   const fromEnv = await probeCandidate(process.env.FOLIA_FFMPEG_PATH);
   if (fromEnv) return { ...fromEnv, explicit: false };
+
+  for (const candidate of hostFfmpegCandidates()) {
+    const hit = await probeCandidate(candidate);
+    if (hit) return { ...hit, explicit: false };
+  }
 
   const fromPath = await findOnPath();
   const pathHit = await probeCandidate(fromPath);
@@ -186,9 +206,174 @@ module.exports = function activate(api) {
     }
   });
 
+  /* 直接在主进程把音频流抓成临时文件：渲染层分片上传要几十次 RPC，慢且容易超时。
+   * net.fetch 走 Chromium 网络栈，folia-mod:// 这类自定义协议也能命中同一个 session。 */
+  api.rpc.handle('audio-fetch', async (payload) => {
+    const url = String(payload?.url || '');
+    if (!/^(folia-mod|https?|file):/i.test(url)) return { ok: false, error: 'bad-audio-url' };
+    try {
+      const { net } = require('electron');
+      if (!net || typeof net.fetch !== 'function') return { ok: false, error: 'net-fetch-unavailable' };
+      const dir = api.storage.paths.cache;
+      await fsp.mkdir(dir, { recursive: true });
+      await cleanupAudio(true);
+      const file = path.join(dir, `mv-audio-${Date.now()}-${Math.random().toString(16).slice(2, 8)}.bin`);
+      const res = await net.fetch(url);
+      if (!res.ok) return { ok: false, error: `audio-http-${res.status}` };
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.length < 1024) return { ok: false, error: 'audio-empty' };
+      await fsp.writeFile(file, buf);
+      ownedAudio = file;
+      return { ok: true, path: file, bytes: buf.length };
+    } catch (error) {
+      api.log.error('audio-fetch failed', error);
+      return { ok: false, error: `audio-fetch-failed: ${String(error?.message || error)}` };
+    }
+  });
+
   api.rpc.handle('audio-abort', async () => {
     await cleanupAudio(true);
     ownedAudio = '';
+    return { ok: true };
+  });
+
+  /* ---------------------------------------------------------------- 实时录制
+   * 渲染层录完的 MP4/WebM 分片写进 Folia Exports。
+   * 目录只认宿主给的 videos 目录，文件名由这里自己拼，不收渲染层的任何路径。
+   * ---------------------------------------------------------------------- */
+
+  let recording = null;
+
+  const cleanupRecording = async (removeFile = true) => {
+    const current = recording;
+    recording = null;
+    if (!current) return;
+    try { current.stream?.destroy(); } catch { /* 忽略 */ }
+    if (removeFile && current.file) {
+      try { await fsp.unlink(current.file); } catch { /* 已没 */ }
+    }
+  };
+
+  const exportsDir = async () => {
+    const dir = path.join(api.paths.videos, 'Folia Exports');
+    await fsp.mkdir(dir, { recursive: true });
+    if (!(await isDirectory(dir))) throw new Error('not-directory');
+    return dir;
+  };
+
+  /**
+   * 把主窗口的采集源交给渲染端：视觉器画在 WebGL 画布上（preserveDrawingBuffer 关闭），
+   * 画布本身抓不到像素，只能录整窗。
+   */
+  api.rpc.handle('capture-source', async () => {
+    try {
+      const { BrowserWindow, desktopCapturer, session } = require('electron');
+      const windows = BrowserWindow.getAllWindows().filter((win) => !win.isDestroyed());
+      const win = BrowserWindow.getFocusedWindow() || windows[0];
+      if (!win) return { ok: false, error: 'no-window' };
+      const id = typeof win.getMediaSourceId === 'function' ? win.getMediaSourceId() : '';
+      const [width, height] = win.getContentSize();
+      if (!id) return { ok: false, error: 'no-source-id' };
+      const sources = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: 0, height: 0 } });
+      const source = sources.find((item) => item.id === id) || sources[0];
+      if (!source) return { ok: false, error: 'no-source' };
+      // 现代 Electron 抓窗口要过 display media 授权：这里指到本窗口，渲染端 getDisplayMedia 即用。
+      session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
+        callback({ video: source });
+      });
+      session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
+        const allow = permission === 'display-capture' || permission === 'media' || permission === 'mediaKeySystem';
+        callback(allow);
+      });
+      return { ok: true, id, width, height, title: source.name };
+    } catch (error) {
+      api.log.error('capture source failed', error);
+      return { ok: false, error: 'capture-source-failed', detail: String(error && (error.message || error)) };
+    }
+  });
+
+  api.rpc.handle('capture-release', async () => {    try {
+      const { session } = require('electron');
+      session.defaultSession.setDisplayMediaRequestHandler(null);
+      session.defaultSession.setPermissionRequestHandler(null);
+      return { ok: true };
+    } catch {
+      return { ok: false };
+    }
+  });
+
+  /** 整窗录制时进度条会被录进画面，改在任务栏图标上显示。 */
+  api.rpc.handle('progress', async (payload) => {
+    try {
+      const { BrowserWindow } = require('electron');
+      const windows = BrowserWindow.getAllWindows().filter((win) => !win.isDestroyed());
+      const win = BrowserWindow.getFocusedWindow() || windows[0];
+      if (!win) return { ok: false };
+      const raw = Number(payload?.percent);
+      win.setProgressBar(Number.isFinite(raw) && raw >= 0 ? Math.max(0, Math.min(1, raw / 100)) : -1);
+      return { ok: true };
+    } catch (error) {
+      api.log.error('set progress failed', error);
+      return { ok: false };
+    }
+  });
+
+  api.rpc.handle('rec-start', async (payload) => {
+    try {
+      await cleanupRecording(true);
+      const dir = await exportsDir();
+      const ext = payload?.ext === '.webm' ? '.webm' : '.mp4';
+      const base = `${sanitize(payload?.title)} - MV - ${sanitize(payload?.quality).replace(/\s+/g, '')}`;
+      const file = await uniquePath(dir, base, ext);
+      const stream = fs.createWriteStream(file, { flags: 'w' });
+      await new Promise((resolve, reject) => {
+        stream.once('open', resolve);
+        stream.once('error', reject);
+      });
+      recording = { file, stream, bytes: 0 };
+      return { ok: true, path: file };
+    } catch (error) {
+      api.log.error('open recording failed', error);
+      return { ok: false, error: 'rec-open-failed' };
+    }
+  });
+
+  api.rpc.handle('rec-chunk', async (payload) => {
+    if (!recording || disposed) return { ok: false, error: 'rec-not-open' };
+    try {
+      const buf = Buffer.from(String(payload?.data || ''), 'base64');
+      await new Promise((resolve, reject) => {
+        recording.stream.write(buf, (error) => (error ? reject(error) : resolve()));
+      });
+      recording.bytes += buf.length;
+      return { ok: true, bytes: recording.bytes };
+    } catch (error) {
+      api.log.error('write recording chunk failed', error);
+      await cleanupRecording(true);
+      return { ok: false, error: 'rec-write-failed' };
+    }
+  });
+
+  api.rpc.handle('rec-end', async () => {
+    const current = recording;
+    if (!current) return { ok: false, error: 'rec-not-open' };
+    try {
+      await new Promise((resolve, reject) => {
+        current.stream.end(() => resolve());
+        current.stream.once('error', reject);
+      });
+      const stat = await fsp.stat(current.file);
+      recording = null;
+      return { ok: true, path: current.file, sizeBytes: stat.size };
+    } catch (error) {
+      api.log.error('finish recording failed', error);
+      await cleanupRecording(true);
+      return { ok: false, error: 'rec-end-failed' };
+    }
+  });
+
+  api.rpc.handle('rec-abort', async () => {
+    await cleanupRecording(true);
     return { ok: true };
   });
 
@@ -243,10 +428,29 @@ module.exports = function activate(api) {
     /*
      * 视频已经从 startSec 开始渲染，不能再按 startSec 二次裁它（否则「从当前位置」会双重跳段）。
      * 音频按 startSec 输入定位，再截到视频长度。
+     *
+     * 非 16:9 的画布：宿主只能按 16:9 舞台渲染，直接传 9:16 会被硬拉伸。
+     * 这里先拿 16:9 原片，再用 ffmpeg 把完整画面装进目标画布，空出来的地方用同片源的模糊背景补满。
      */
+    const outWidth = Math.round(Number(payload?.outputWidth) || 0);
+    const outHeight = Math.round(Number(payload?.outputHeight) || 0);
+    const fitToTarget = payload?.fit === true
+      && outWidth >= 320 && outWidth <= 3840
+      && outHeight >= 180 && outHeight <= 3840;
+
     const args = ['-y', '-hide_banner', '-loglevel', 'error', '-i', videoPath];
     if (startSec > 0) args.push('-ss', String(startSec));
-    args.push('-i', audioPath, '-map', '0:v:0', '-map', '1:a:0');
+    args.push('-i', audioPath);
+    if (fitToTarget) {
+      const filter = [
+        `[0:v]scale=${outWidth}:${outHeight}:force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2[fg]`,
+        `[0:v]scale=${outWidth}:${outHeight}:force_original_aspect_ratio=increase,crop=${outWidth}:${outHeight},gblur=sigma=18:steps=2[bg]`,
+        '[bg][fg]overlay=(W-w)/2:(H-h)/2:format=auto,format=yuv420p[v]',
+      ].join(';');
+      args.push('-filter_complex', filter, '-map', '[v]', '-map', '1:a:0');
+    } else {
+      args.push('-map', '0:v:0', '-map', '1:a:0');
+    }
     if (durationSec > 0) args.push('-t', String(durationSec));
     const encoderArgs = ffmpeg.encoder === 'h264_nvenc'
       ? ['-c:v', 'h264_nvenc', '-preset', 'p5', '-rc', 'vbr', '-cq', '23', '-b:v', '0', '-pix_fmt', 'yuv420p']
@@ -287,5 +491,9 @@ module.exports = function activate(api) {
     ownedVideo = '';
     ownedAudio = '';
     void cleanupAudio(true);
+    void cleanupRecording(true);
   });
 };
+
+
+

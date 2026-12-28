@@ -3,15 +3,16 @@
   "folia": ">=0.8.0",
   "id": "mv-export-button",
   "name": "MV 下载",
-  "version": "1.1.0",
+  "version": "1.2.8",
   "author": "baixiao",
-  "description": "播放条底部胶囊里的通用 MV 下载按钮：支持 16:9 / 9:16 竖屏 / 4:3 / 3:4 竖屏 / 1:1 / 4:5 竖屏 / 21:9 比例，1080P / 1440P / 4K × 30 / 60（宿主导出上限 3840×2160，9:16 最高 1080P，3:4 / 4:5 / 21:9 最高 1440P），默认导出当前句、也可按歌词句或整首导出，导出位置只落系统标准文件夹；文字PV 激活时自动让位。桌面端，本机 ffmpeg 合音。",
+  "description": "播放条底部胶囊里的 MV 下载按钮：导出只有一条通道——宿主逐帧离屏渲染 + 本机 ffmpeg 合音，成片里没有鼠标、没有播放条、没有界面元素，就是视觉器本体，16:9 / 1920×1080 / 60fps / H.264 + AAC。导出会自动跳过片头那几行「作词/作曲」制作信息，直接从第一句歌词开始。音频改由主进程直接抓流（一次抓完，不再走渲染层分片上传），成片保证带声音；抓不到音频时会明确提示而不是悄悄导出无声片。导出期间画面底部固定一张大号进度浮卡（百分比 + 进度条 + 当前帧数），并同步到 Windows 任务栏。默认导出当前句，也可按歌词句或整首导出，成品只落 Folia Exports；文字PV 激活时自动让位。桌面端。",
   "preview": "preview.jpg",
   "client": "client.mjs",
   "main": "index.cjs",
   "permissions": [
     "render.export",
     "filesystem.data",
-    "playback.read"
+    "playback.read",
+    "playback.control"
   ]
 }
