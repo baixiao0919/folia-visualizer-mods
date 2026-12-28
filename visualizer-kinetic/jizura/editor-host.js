@@ -137,6 +137,8 @@
         'lyrics', 'sourceLyrics', 'style', 'seed', 'aspect', 'res', 'fps',
         'fx', 'timing', 'colors', 'fonts', 'wordColors', 'overrides', 'lang',
         'extra', 'wa', 'typo', 'kinetic', 'horror', 'extra2', 'unify', 'typeset', 'themeId',
+        // JIZURA 0.14 新增：画面与音频淡出（末行时长 lastDur / 末尾余韵 tailFixed 在 timing 里，随 timing 一起存）
+        'fadeOut',
         // 「全局特效」勾选：决定上面这些是跨歌沿用还是各歌各存
         'globalFx',
     ];

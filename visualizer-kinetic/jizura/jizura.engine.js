@@ -232,12 +232,16 @@ J.GOOGLE_FONTS_URL = 'https://fonts.googleapis.com/css2?family=Dela+Gothic+One&f
 
 /* user fonts (local family names or uploaded files) */
 J.addUserFont = (key, label, family, weight = 400, kind = 'custom') => {
-  J.FONTS[key] = { label, family: `"${family.replace(/"/g, '')}"`, weight, kind, fb: JP_SANS_FB, user: true };
+  J.FONTS[key] = { label, family: `"${family.replace(/["\\]/g, '')}"`, weight, kind, fb: JP_SANS_FB, user: true, local: J.LOCAL_FONT_KEY.test(key) };
   J.glyphs.clear();
 };
 /* only plain keys / family names ever reach the page (project files are untrusted input) */
 J.SAFE_FONT_KEY = /^user_[A-Za-z0-9_-]{1,80}$/;
 J.safeFamily = s => String(s || '').replace(/[^\w\- ]/g, '_').slice(0, 80);
+/* faces installed on the PC, by name: nothing to load, so they never count as missing. The names are often Japanese */
+J.LOCAL_FONT_KEY = /^local_[\p{L}\p{M}\p{N}_-]{1,80}$/u;
+J.safeLocalFamily = s => String(s || '').replace(/[^\p{L}\p{M}\p{N}_\-.+& ]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+J.localFontKey = name => 'local_' + J.safeLocalFamily(name).replace(/[^\p{L}\p{M}\p{N}_-]+/gu, '_').slice(0, 80);
 J.loadFontFile = async (file) => {
   const buf = await file.arrayBuffer();
   const fam = 'UF_' + file.name.replace(/\.[^.]+$/, '').replace(/[^\w]/g, '_').slice(0, 60);
@@ -254,7 +258,7 @@ J.restoreUserFonts = async (list) => {
   const missing = [];
   for (const uf of list || []) {
     const f = J.FONTS[uf.key];
-    if (f && f.loaded) continue;
+    if (f && (f.loaded || f.local)) continue;
     let ok = false;
     try {
       const buf = J.loadFontData ? await J.loadFontData(uf.key) : null;
@@ -266,7 +270,7 @@ J.restoreUserFonts = async (list) => {
   return missing;
 };
 /* uploaded faces the plan draws with but this page does not have */
-J.missingUserFonts = (keys) => (keys || []).filter(k => J.FONTS[k] && J.FONTS[k].user && !J.FONTS[k].loaded).map(k => J.FONTS[k].label);
+J.missingUserFonts = (keys) => (keys || []).filter(k => J.FONTS[k] && J.FONTS[k].user && !J.FONTS[k].local && !J.FONTS[k].loaded).map(k => J.FONTS[k].label);
 
 J.fontCSS = (key, px) => {
   const f = J.faceOf ? J.faceOf(key) : (J.FONTS[key] || J.FONTS.gothic_bold);   // per-language face (02b_lang.js)
@@ -2704,7 +2708,8 @@ J.defaultProject = () => ({
   aspect: '16:9', res: 1080, fps: 24,
   fx: { motion: 0.7, glitch: 0.55, chroma: 0.7, decor: 0.5, density: 0.55, texture: 0.6, flash: true, onTwos: true, koma: 12, hud: 'auto', bgSwitch: 0.35, hideNo: false, hideTime: false },
   enabled: Object.fromEntries(J.GROUP_KEYS.map(g => [g, Object.fromEntries(J.order(g).map(k => [k, true]))])),
-  timing: { bpm: 0, offset: 0.4, snap: true, tail: 0.9, lineTimes: {}, lineScale: 1 },
+  timing: { bpm: 0, offset: 0.4, snap: true, tail: 0.9, lastDur: 0, tailFixed: false, lineTimes: {}, lineScale: 1 },
+  fadeOut: { video: 0, audio: 0 },
   overrides: {},
   locks: { tech: {}, params: {} },   // groups and values Randomize / Shuffle must not change (UI side only)
   colors: { enabled: false },
@@ -2732,7 +2737,7 @@ J.parseLyrics = (raw) => {
     let s = s0; const times = [];
     let m;
     while ((m = s.match(/^\[(\d+):(\d+(?:[.:]\d+)?)\]/))) { times.push(+m[1] * 60 + parseFloat(m[2].replace(':', '.'))); s = s.slice(m[0].length); }
-    s = s.trim();
+    s = s.replace(/<\d+:\d+(?:[.:]\d+)?>/g, '').trim();      // word time tags of enhanced LRC are not lyrics
     // 間奏: [間奏] / [間奏 8] (8 seconds) — also [interlude] [inst] [间奏] [간주]; no lyrics, only background and decorations
     const im = s.match(/^\[\s*(間奏|间奏|interlude|instrumental|inst|간주)(?:\s*[:：]?\s*(\d+(?:\.\d+)?)\s*(?:s|sec|秒|초)?)?\s*\]$/i);
     if (im) {
@@ -2770,6 +2775,30 @@ J.parseLyrics = (raw) => {
     lines.forEach(l => { delete l._key; });
   }
   return { lines, meta };
+};
+/* lyric text edited: old line index -> new line index (null: the line is gone). Lines with the same words are matched first;
+   between them the changed lines pair up in order, so rewording a line keeps what was set for it. null = nothing moves */
+J.mapLines = (before, after) => {
+  const key = l => (l.interlude ? '\u0001' : l.text), a = J.parseLyrics(before).lines.map(key), b = J.parseLyrics(after).lines.map(key);
+  const n = a.length, m = b.length, map = new Array(n).fill(null);
+  let p = 0; while (p < n && p < m && a[p] === b[p]) { map[p] = p; p++; }
+  let q = 0; while (q < n - p && q < m - p && a[n - 1 - q] === b[m - 1 - q]) { map[n - 1 - q] = m - 1 - q; q++; }
+  const N = n - p - q, M = m - p - q;
+  if (N && M) {
+    const pair = (i0, i1, j0, j1) => { for (let k = 0; i0 + k < i1 && j0 + k < j1; k++) map[p + i0 + k] = p + j0 + k; };
+    if (N === M || N * M > 4e6) pair(0, N, 0, M);
+    else {
+      const L = Array.from({ length: N + 1 }, () => new Uint16Array(M + 1));      // longest common subsequence of the middle
+      for (let i = N - 1; i >= 0; i--) for (let j = M - 1; j >= 0; j--) L[i][j] = a[p + i] === b[p + j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+      let i = 0, j = 0, i0 = 0, j0 = 0;
+      while (i < N && j < M) {
+        if (a[p + i] === b[p + j]) { pair(i0, i, j0, j); map[p + i] = p + j; i++; j++; i0 = i; j0 = j; }
+        else if (L[i + 1][j] >= L[i][j + 1]) i++; else j++;
+      }
+      pair(i0, N, j0, M);
+    }
+  }
+  return n === m && map.every((v, k) => v === k) ? null : map;
 };
 /* the order the lyric lines had before v0.10 (untagged lines last) — used once to move saved per-line settings of old projects */
 J.parseOrderV1 = (raw) => {
@@ -2938,13 +2967,15 @@ J.computeTiming = (project, parsed, audio) => {
   }
   const ends = starts.map((s, i) => {
     if (i < starts.length - 1) return Math.max(s + 0.35, starts[i + 1]);
+    if (T.lastDur > 0 && isFinite(+T.lastDur)) return s + Math.max(0.35, +T.lastDur);
     const n = [...lines[i].text].length, L = lines[i];
     let d = L.interlude ? (L.secs > 0 ? L.secs : 4) : J.clamp(0.8 + n * 0.17, 1.5, 5.2) * (T.lineScale || 1);
     if (beat && !(L.interlude && L.secs > 0)) d = Math.max(2, Math.round(d / beat)) * beat;
     return s + d;
   });
-  let duration = (ends.length ? ends[ends.length - 1] : 3) + (T.tail ?? 0.9);
-  if (audio && audio.duration && T.useAudioLength !== false) duration = Math.max(audio.duration, ends.length ? ends[ends.length - 1] + 0.2 : 1);
+  const tail = T.tail != null && isFinite(+T.tail) ? Math.max(0, +T.tail) : 0.9;
+  let duration = (ends.length ? ends[ends.length - 1] : 3) + tail;
+  if (audio && audio.duration && T.useAudioLength !== false && !T.tailFixed) duration = Math.max(audio.duration, ends.length ? ends[ends.length - 1] + 0.2 : 1);
   return { starts, ends, duration };
 };
 
@@ -2982,13 +3013,14 @@ J.plan = (project, audio) => {
   const zoneOf = () => (zones ? Object.assign({}, zones[0]) : null);
   if (zones && en.bg) en.bg.bigChar = false;               // the one background that draws the lyric itself (big, centred)
   const plan = {
-    version: 1, generator: 'JIZURA', appVersion: '@VERSION@', title, artist, W, H, fps: project.fps || 24,
+    version: 1, generator: 'JIZURA', appVersion: '0.14.1', title, artist, W, H, fps: project.fps || 24,
     duration: tm.duration, styleKey: project.style, style: st, fx, seed: project.seed,
     lines: [], cuts: [], events: [], beats: audio && audio.beats ? audio.beats.slice() : [],
     hud: fx.hud === 'on' ? true : fx.hud === 'off' ? false : !!st.hud,
     keyBg: J.keyMode ? J.keyMode(project) : null,   // 'green' | 'black' | null — 合成用の背景
     centerFree: !!zones, zones,
     typeset: !!project.typeset, unify: !!project.unify,
+    fadeOut: { video: Math.max(0, +((project.fadeOut && project.fadeOut.video) || 0)), audio: Math.max(0, +((project.fadeOut && project.fadeOut.audio) || 0)) },
     lang: J.resolveLang ? J.resolveLang(project) : 'ja',   // 歌詞の言語 (auto → detected)
   };
   if (J.setLang) J.setLang(plan.lang);                     // chunking + measuring below use this language
@@ -3008,11 +3040,32 @@ J.plan = (project, audio) => {
   const addEvent = (t, type, amp, dur) => plan.events.push({ t, type, amp, dur });
   const evOwner = new WeakMap(); Object.defineProperty(plan, 'evOwner', { value: evOwner });
 
-  // title card
+  // title card (supports isolated reroll & lock via project.overrides.title without shifting any lyric line)
   const firstStart = tm.starts.length ? tm.starts[0] : 0;
   if (title && firstStart >= 1.1) {
-    const rng = J.rng(J.h(project.seed, 999));
-    plan.cuts.push(makeCut({ text: title, note: artist, lineText: title, line: -1, start: 0.1, end: firstStart - 0.04, layout: 'title', enter: rng.pick(['blur', 'type', 'wipe', 'assemble']), exit: rng.pick(['blur', 'drift', 'wipe']), hold: 'still', params: J.LAYOUTS.title.plan(rng, {}, st), decor: [], scheme: 0, seed: J.h(project.seed, 999, 1) }));
+    const tov = (project.overrides && project.overrides.title) || {};
+    const tSnap = tov.lock && tov.lockedCut ? tov.lockedCut : (!tov.lock && tov.keptCut ? tov.keptCut : null);
+    if (tSnap) {
+      plan.cuts.push(makeCut({ text: title, note: artist, lineText: title, line: -1, start: 0.1, end: firstStart - 0.04, layout: 'title',
+        enter: J.ENTER[tSnap.enter] ? tSnap.enter : 'blur', exit: J.EXIT[tSnap.exit] ? tSnap.exit : 'blur', hold: J.HOLD[tSnap.hold] ? tSnap.hold : 'still',
+        params: tSnap.params || J.LAYOUTS.title.plan(J.rng(J.h(project.seed, 999)), {}, st),
+        decor: (tSnap.decor || []).filter(d => J.DECOR[d.id]), cam: J.CAMERA[tSnap.cam] ? tSnap.cam : 'push', camP: tSnap.camP || {},
+        scheme: (tSnap.scheme | 0) % Math.max(1, nSchemes), seed: tSnap.seed || J.h(project.seed, 999, 1) }));
+    } else if ((tov.reroll | 0) > 0) {
+      const trng = J.rng(J.h(project.seed, 999, tov.reroll | 0, 77));
+      const tCam = trng.pick(['push', 'dollyIn', 'pullOut', 'floatNoise'].filter(k => J.CAMERA[k]));
+      plan.cuts.push(makeCut({ text: title, note: artist, lineText: title, line: -1, start: 0.1, end: firstStart - 0.04, layout: 'title',
+        enter: trng.pick(['blur', 'type', 'wipe', 'assemble', 'zoom', 'pop'].filter(k => J.ENTER[k])),
+        exit: trng.pick(['blur', 'drift', 'wipe', 'shrink'].filter(k => J.EXIT[k])),
+        hold: trng.pick(['still', 'drift', 'breathe'].filter(k => J.HOLD[k])),
+        params: J.LAYOUTS.title.plan(trng, {}, st),
+        decor: trng.chance(0.45) ? pickDecor(trng, st, en, fx, 'title', []) : [],
+        cam: tCam || 'push', camP: tCam && J.CAMERA[tCam].plan ? J.CAMERA[tCam].plan(trng, st) : {},
+        scheme: nSchemes > 1 ? trng.int(0, nSchemes - 1) : 0, seed: J.h(project.seed, 999, tov.reroll | 0, 1) }));
+    } else {
+      const rng = J.rng(J.h(project.seed, 999));
+      plan.cuts.push(makeCut({ text: title, note: artist, lineText: title, line: -1, start: 0.1, end: firstStart - 0.04, layout: 'title', enter: rng.pick(['blur', 'type', 'wipe', 'assemble']), exit: rng.pick(['blur', 'drift', 'wipe']), hold: 'still', params: J.LAYOUTS.title.plan(rng, {}, st), decor: [], scheme: 0, seed: J.h(project.seed, 999, 1) }));
+    }
   }
 
   // 統一感: sections, repeated lines, キメ lines and the per-section palettes (see makeUnify below)
@@ -3020,33 +3073,75 @@ J.plan = (project, audio) => {
   parsed.lines.forEach((ln, li) => {
     const s = tm.starts[li], e = tm.ends[li];
     const ov = (project.overrides || {})[li] || {};
-    const lineSeed = ov.lock && ov.lockedSeed != null ? ov.lockedSeed : J.h(project.seed, li + 1, ov.seed | 0);
-    const rng = J.rng(lineSeed);
+    const baseSeed = J.h(project.seed, li + 1, ov.seed | 0);
     if (ln.interlude) {                                    // [間奏]: background, decorations and screen effects only
-      plan.lines.push({ index: li, src: ln.src, lrc: ln.lrc, text: '', interlude: true, secs: ln.secs, start: s, end: e, visEnd: e, note: null, impact: false, emph: [], chunks: [], seed: lineSeed });
-      const bg = ov.bg && J.BG[ov.bg] ? ov.bg : pickBg(rng, st, en, fx, bgHistory); bgHistory.push(bg);
-      const dur = e - s, showTitle = dur >= 6 && !!(title || artist);
-      plan.cuts.push(makeCut({ text: '', lineText: '', line: li, start: s, end: e, layout: 'interlude', enter: 'blur', exit: 'blur', hold: 'still', inDur: 0.4, outDur: 0.4,
-        params: { variant: 'quiet', showTitle, titleText: showTitle ? [title, artist].filter(Boolean).join('  /  ') : '' }, decor: Array.isArray(ov.decor) ? ov.decor.filter(id => J.DECOR[id]).map(id => decorParams(rng, id)) : pickDecor(rng, st, en, Object.assign({}, fx, { decor: Math.max(0.6, fx.decor) }), 'interlude', history),
-        scheme: schemeIdx, seed: J.h(lineSeed, 405), bg, bgP: J.BG[bg] && J.BG[bg].plan ? J.BG[bg].plan(rng, st) : {}, cam: 'push', camP: {} }));
-      if (en.fx == null || en.fx.chroma !== false) addEvent(s, 'chroma', 1 + fx.chroma, 0.25);
-      for (let t = s + 1.2; t < e - 0.8; t += J.clamp(dur / 4, 1.6, 3.2)) {          // a few effect accents so a long interlude keeps moving
-        const pick = pickFx(rng, st, en, fx, false, fxHistory, 'mid');
-        if (pick) { const D2 = J.FXE[pick]; addEvent(t, pick, (D2.amp || 1) * 0.6, (D2.dur || 3) / 24); fxHistory.push(pick); }
+      const iSnap = ov.lock && ov.lockedInter ? ov.lockedInter : (!ov.lock && ov.keptInter ? ov.keptInter : null);
+      const iReroll = !ov.lock && !iSnap && (ov.reroll | 0) > 0;
+      const iSeed = iReroll ? J.h(project.seed, li + 1, ov.reroll | 0, 992) : baseSeed;
+      plan.lines.push({ index: li, src: ln.src, lrc: ln.lrc, text: '', interlude: true, secs: ln.secs, gapBefore: !!ln.gapBefore, start: s, end: e, visEnd: e, note: null, impact: false, emph: [], chunks: [], seed: iSeed });
+      const runInter = (seedVal, snapObj, localRoll) => {
+        const rng = J.rng(seedVal);
+        const dur = e - s, showTitle = dur >= 6 && !!(title || artist);
+        let bg = ov.bg && J.BG[ov.bg] ? ov.bg : pickBg(rng, st, en, fx, bgHistory); bgHistory.push(bg);
+        let decor = Array.isArray(ov.decor) ? ov.decor.filter(id => J.DECOR[id]).map(id => decorParams(rng, id)) : pickDecor(rng, st, en, Object.assign({}, fx, { decor: Math.max(0.6, fx.decor) }), 'interlude', history);
+        let bgP = J.BG[bg] && J.BG[bg].plan ? J.BG[bg].plan(rng, st) : {};
+        let sch = localRoll && nSchemes > 1 ? rng.int(0, nSchemes - 1) : schemeIdx;
+        let cam = localRoll ? pickCam(rng, st, en, fx, J.LAYOUTS.interlude, false, history) : 'push';
+        let camP = cam !== 'push' && J.CAMERA[cam] && J.CAMERA[cam].plan ? J.CAMERA[cam].plan(rng, st) : {};
+        let cSeed = J.h(seedVal, 405);
+        if (snapObj) {
+          bg = snapObj.bg && J.BG[snapObj.bg] ? snapObj.bg : 'none'; bgP = snapObj.bgP || {};
+          decor = (snapObj.decor || []).filter(d => J.DECOR[d.id]);
+          sch = (snapObj.scheme | 0) % Math.max(1, nSchemes);
+          cam = snapObj.cam && J.CAMERA[snapObj.cam] ? snapObj.cam : 'push'; camP = snapObj.camP || {};
+          cSeed = snapObj.seed || cSeed;
+        }
+        const icut = makeCut({ text: '', lineText: '', line: li, start: s, end: e, layout: 'interlude', enter: 'blur', exit: 'blur', hold: 'still', inDur: 0.4, outDur: 0.4,
+          params: { variant: 'quiet', showTitle, titleText: showTitle ? [title, artist].filter(Boolean).join('  /  ') : '' }, decor,
+          scheme: sch, seed: cSeed, bg, bgP, cam, camP });
+        plan.cuts.push(icut);
+        const evM = plan.events.length;
+        if (snapObj && Array.isArray(snapObj.events)) {
+          for (const ev of snapObj.events) plan.events.push({ t: s + ev.dt, type: ev.type, amp: ev.amp, dur: ev.dur });
+        } else {
+          if (en.fx == null || en.fx.chroma !== false) addEvent(s, 'chroma', 1 + fx.chroma, 0.25);
+          for (let t = s + 1.2; t < e - 0.8; t += J.clamp(dur / 4, 1.6, 3.2)) {
+            const pick = pickFx(rng, st, en, fx, false, fxHistory, 'mid');
+            if (pick) { const D2 = J.FXE[pick]; addEvent(t, pick, (D2.amp || 1) * 0.6, (D2.dur || 3) / 24); fxHistory.push(pick); }
+          }
+        }
+        for (let q = evM; q < plan.events.length; q++) evOwner.set(plan.events[q], icut);
+      };
+      if (!iSnap && !iReroll) {
+        runInter(baseSeed, null, false);
+      } else {
+        const bgSaved = bgHistory.slice(), fxSaved = fxHistory.slice(), cM = plan.cuts.length, eM = plan.events.length;
+        runInter(baseSeed, null, false);
+        const bgPost = bgHistory.slice(), fxPost = fxHistory.slice();
+        plan.cuts.length = cM; plan.events.length = eM;
+        bgHistory.length = 0; bgHistory.push(...bgSaved);
+        fxHistory.length = 0; fxHistory.push(...fxSaved);
+        runInter(iSeed, iSnap, iReroll);
+        bgHistory.length = 0; bgHistory.push(...bgPost);
+        fxHistory.length = 0; fxHistory.push(...fxPost);
       }
       return;
     }
     const n = [...ln.text.replace(/\s+/g, '')].length;
     const visEnd = Math.min(e, s + Math.max(3.6, n * 0.5 + 1.2));
     const D = visEnd - s;
-    plan.lines.push({ index: li, src: ln.src, lrc: ln.lrc, text: ln.text, start: s, end: e, visEnd, note: ln.note, impact: ln.impact, emph: ln.emph, chunks: null, seed: lineSeed });
+    const validSnap = arr => Array.isArray(arr) && arr.length && arr.every(c => c && typeof c.utext === 'string' && ln.text.includes(c.utext.trim()) && J.LAYOUTS[c.layout]);
+    const snapCuts = ov.lock && validSnap(ov.lockedCuts) ? ov.lockedCuts : (!ov.lock && validSnap(ov.keptCuts) ? ov.keptCuts : null);
+    const hasLocalReroll = !ov.lock && !snapCuts && (ov.reroll | 0) > 0;
+    const activeSeed = snapCuts && ov.lockedSeed != null ? ov.lockedSeed : hasLocalReroll ? J.h(project.seed, li + 1, ov.reroll | 0, 991) : baseSeed;
+    plan.lines.push({ index: li, src: ln.src, lrc: ln.lrc, text: ln.text, gapBefore: !!ln.gapBefore, start: s, end: e, visEnd, note: ln.note, impact: ln.impact, emph: ln.emph, chunks: null, seed: activeSeed });
     const chunks = ln.manual || (plan.lang === 'en' ? J.phraseChunks(J.chunkText(ln.text)) : J.chunkText(ln.text));
     plan.lines[li].chunks = chunks;
     const L = J.lerp(1.3, 0.5, fx.density);
     let nC = Math.round(D / L);
     const maxC = chunks.length + (chunks.length >= 2 && D > 2.0 ? 1 : 0);
     nC = J.clamp(nC, 1, Math.max(1, maxC));
-    const ovAny = Object.keys(ov).some(k2 => !['lock', 'lockedSeed', 'seed', 'cutTech', 'cutLayouts', 'cutQuiet', 'cutTime'].includes(k2));
+    const ovAny = Object.keys(ov).some(k2 => !['lock', 'lockedSeed', 'lockedCuts', 'keptCuts', 'seed', 'reroll', 'cutTech', 'cutLayouts', 'cutQuiet', 'cutTime'].includes(k2));
     const kime = !!(U && U.kime.has(li) && !ov.cuts);
     if (ov.single || kime) nC = 1;
     if (zones) nC = Math.max(1, Math.min(nC, Math.floor(chunks.length / 2)));   // 中央を空ける: each cut is split in two, so keep ≥ 2 words per cut
@@ -3060,230 +3155,279 @@ J.plan = (project, audio) => {
     if (nG <= 1) groups = [ln.text];
     else groups = partition(chunks2, nG).map(g => J.joinWords(g));
     const recap = !fixedN && nC > groups.length && groups.length >= 2;
-    let units = groups.map(g => ({ text: g, w: [...g].length + 1.6 }));
-    if (recap) units.push({ text: ln.text, w: (units.reduce((a, u) => a + u.w, 0) / units.length) * 1.25, recap: true });
-    // a locked line keeps its own cuts too (the cut count would otherwise follow the 細かさ slider or おまかせ)
-    if (ov.lock && Array.isArray(ov.lockedCuts) && ov.lockedCuts.length && ov.lockedCuts.every(c => c && typeof c.utext === 'string' && ln.text.includes(c.utext.trim())))
-      units = ov.lockedCuts.map(c => ({ text: c.utext, w: [...c.utext].length + 1.6, recap: !!c.recap }));
-    const tot = units.reduce((a, u) => a + u.w, 0);
-    // ロック: a locked line keeps exactly what it showed when it was locked (layouts, motion, decorations, colours,
-    // accents) — rerolling other lines changes the shared "recently used" state, so the seed alone is not enough
-    const lockSpecs = ov.lock && Array.isArray(ov.lockedCuts) && ov.lockedCuts.length === units.length
-      && ov.lockedCuts.every((c, k2) => c && c.utext === units[k2].text && J.LAYOUTS[c.layout]) ? ov.lockedCuts : null;
-    let acc = s; const bounds = [s];
-    units.forEach((u, k) => { acc += D * u.w / tot; bounds.push(k === units.length - 1 ? visEnd : acc); });
-    for (let k = 1; k < bounds.length - 1; k++) bounds[k] = J.clamp(snap(bounds[k]), bounds[k - 1] + 0.22, bounds[k + 1] - 0.22);
-    // カットの開始時刻 (詳細モード): seconds from the line start, set by hand or by tapping — kept in order, 0.22 s apart
-    if (ov.cutTime && typeof ov.cutTime === 'object') {
-      const nb = bounds.length - 1;
-      for (let k = 1; k < nb; k++) { const d = +ov.cutTime[k]; if (ov.cutTime[k] != null && isFinite(d)) bounds[k] = J.clamp(s + d, s + 0.22 * k, visEnd - 0.22 * (nb - k)); }
-      for (let k = 1; k < nb; k++) if (bounds[k] < bounds[k - 1] + 0.22) bounds[k] = bounds[k - 1] + 0.22;
-      for (let k = nb - 1; k >= 1; k--) if (bounds[k] > bounds[k + 1] - 0.22) bounds[k] = bounds[k + 1] - 0.22;
-    }
-    // scheme per line
-    if (nSchemes > 1 && li > 0 && (U ? U.sectionStart(li) && rng.chance(0.25 + fx.bgSwitch) : rng.chance(fx.bgSwitch * (ln.impact ? 1.8 : 1)))) schemeIdx = (schemeIdx + 1 + rng.int(0, nSchemes - 2)) % nSchemes;
-    const emphLine = ln.impact || ln.emph.length > 0;
-    // background graphic: chosen per line, occasionally re-rolled per cut
-    let lineBg = ov.bg && J.BG[ov.bg] ? ov.bg : pickBg(rng, st, en, fx, bgHistory);
-    bgHistory.push(lineBg);
-    let lineBgP = J.BG[lineBg] && J.BG[lineBg].plan ? J.BG[lineBg].plan(rng, st) : {};
-    units.forEach((u, k) => {
-      const cs = bounds[k], ce = bounds[k + 1], dur = ce - cs;
-      const halves = zones ? splitHalf(u.text, plan.lang) : null;               // 中央を空ける: 「花が」｜「咲いた」
-      const txt = halves ? halves[0] : u.text;
-      const nn = Math.max(...(halves || [u.text]).map(t => [...t.replace(/\s+/g, '')].length));
-      const emph = kime || ln.impact && (k === 0 || u.recap) || ln.emph.some(w => u.text.includes(w));
-      const Z = zoneOf(li), LW = Z ? Z.w : W, LH = Z ? Z.h : H;       // the frame this cut is laid out in
-      const UU = U && !ovAny ? U : null;                              // per-line settings always win over 統一感
-      const tech = cutTechOf(ov, k);                                  // このカットだけの指定
-      let layout = ov.layout && J.LAYOUTS[ov.layout] ? ov.layout : pickLayout(rng, st, en, nn, dur, history, emph, u.recap, LH > LW);
-      if (UU) layout = UU.layout(li, layout, { nn, dur, emph, kime, rng, portrait: LH > LW, recap: u.recap });
-      let enter = ov.enter && J.ENTER[ov.enter] ? ov.enter : pickEnter(rng, st, en, layout, dur, history, emph, nn);
-      let exit = ov.exit && J.EXIT[ov.exit] ? ov.exit : pickExit(rng, st, en, layout, dur, k === units.length - 1, history);
-      let hold = ov.hold && J.HOLD[ov.hold] ? ov.hold : pickHold(rng, en, fx, history);
-      let weightGrow = false;
-      if (UU) {
-        enter = UU.enter(li, enter, { layout, dur, emph, kime, rng, nn });
-        exit = UU.exit(li, exit, { layout, dur, kime, rng });
-        hold = UU.hold(li, hold, { kime, rng });
-        weightGrow = UU.weightGrow({ kime, nn, rng, dur });
-        if (weightGrow) enter = UU.softEnter(enter, rng);
+    const baseUnits = groups.map(g => ({ text: g, w: [...g].length + 1.6 }));
+    if (recap) baseUnits.push({ text: ln.text, w: (baseUnits.reduce((a, u) => a + u.w, 0) / baseUnits.length) * 1.25, recap: true });
+
+    const unitsFromSpecs = specs => {
+      const u2 = specs.map(c => ({ text: c.utext, w: [...c.utext].length + 1.6, recap: !!c.recap }));
+      const non = u2.filter(x => !x.recap);
+      if (non.length && u2.some(x => x.recap)) {
+        const rw = (non.reduce((a, u) => a + u.w, 0) / non.length) * 1.25;
+        u2.forEach(x => { if (x.recap) x.w = rw; });
       }
-      const durs = (en2, ex2) => {
-        let a = J.clamp(dur * 0.36, 0.12, 0.6);
-        if (en2 === 'type') a = J.clamp(nn * 0.055 + 0.1, 0.15, dur * 0.65);
-        if (en2 === 'assemble') a = J.clamp(dur * 0.45, 0.22, 0.75);
-        if (J.ENTER[en2] && J.ENTER[en2].inDur) a = J.ENTER[en2].inDur(dur, nn);
-        if (en2 === 'cut') a = 0.12;
-        let b = ex2 === 'cut' ? 0 : J.clamp(dur * 0.3, 0.14, 0.55);
-        if (['explode', 'fall', 'drift'].includes(ex2)) b = J.clamp(dur * 0.38, 0.25, 0.7);
-        if (J.EXIT[ex2] && J.EXIT[ex2].outDur) b = J.EXIT[ex2].outDur(dur, nn);
-        if (a + b > dur * 0.92) { const f = dur * 0.92 / (a + b); a *= f; b *= f; }
-        return [a, b];
-      };
-      let [inDur, outDur] = durs(enter, exit);
-      let sch = schemeIdx;
-      if (!U && nSchemes > 1 && k > 0 && rng.chance(0.12 * fx.bgSwitch)) sch = (schemeIdx + 1) % nSchemes;
-      let LD = J.LAYOUTS[layout];
-      let params = LD.plan(rng, { text: txt, n: nn, W: LW, H: LH, dur }, st);
-      let decor = Array.isArray(ov.decor) ? ov.decor.filter(id => J.DECOR[id]).map(id => decorParams(rng, id)) : pickDecor(rng, st, en, fx, layout, history);
-      let treat = ov.treat && J.TREAT[ov.treat] ? ov.treat : pickTreat(rng, st, en, fx, LD, emph, history);
-      if (UU) { decor = UU.decor(li, decor, { layout, kime, rng }); treat = UU.treat(li, treat, { kime, rng, LD }); }
-      let treatP = J.TREAT[treat].plan ? J.TREAT[treat].plan(rng, st) : {};
-      if (!ov.bg && k > 0 && !U && rng.chance(0.18 * fx.bgSwitch + 0.04)) { lineBg = pickBg(rng, st, en, fx, bgHistory); lineBgP = J.BG[lineBg].plan ? J.BG[lineBg].plan(rng, st) : {}; }
-      let bg = LD.busy && !(J.BG[lineBg] && J.BG[lineBg].subtle) ? 'none' : lineBg;
-      let cam = ov.cam && J.CAMERA[ov.cam] ? ov.cam : pickCam(rng, st, en, fx, LD, emph, history);
-      if (UU) cam = UU.cam(li, cam, { kime, emph, rng });
-      let camP = J.CAMERA[cam].plan ? J.CAMERA[cam].plan(rng, st) : {};
-      let cutSeed = J.h(lineSeed, k, 17);
-      // 統一感: a line that comes back (サビ etc.) is shown exactly as the first time
-      const again = UU ? UU.again(li, k, txt) : null;
-      if (again) {
-        ({ layout, enter, exit, hold, params, decor, treat, treatP, cam, camP, weightGrow } = again);
-        sch = again.scheme; cutSeed = again.seed; LD = J.LAYOUTS[layout];
-        if (again.bg && again.bg !== 'none') { bg = again.bg; lineBgP = again.bgP; lineBg = bg; }
-        [inDur, outDur] = durs(enter, exit);
+      return u2;
+    };
+    const runLinePass = (lineSeed, lockSpecs, isLocalReroll, baseCrossJoin) => {
+      const rng = J.rng(lineSeed);
+      const units = lockSpecs ? unitsFromSpecs(lockSpecs) : baseUnits;
+      const tot = units.reduce((a, u) => a + u.w, 0);
+      let acc = s; const bounds = [s];
+      units.forEach((u, k) => { acc += D * u.w / tot; bounds.push(k === units.length - 1 ? visEnd : acc); });
+      for (let k = 1; k < bounds.length - 1; k++) bounds[k] = J.clamp(snap(bounds[k]), bounds[k - 1] + 0.22, bounds[k + 1] - 0.22);
+      // カットの開始時刻 (詳細モード): seconds from the line start, set by hand or by tapping — kept in order, 0.22 s apart
+      if (ov.cutTime && typeof ov.cutTime === 'object') {
+        const nb = bounds.length - 1;
+        for (let k = 1; k < nb; k++) { const d = +ov.cutTime[k]; if (ov.cutTime[k] != null && isFinite(d)) bounds[k] = J.clamp(s + d, s + 0.22 * k, visEnd - 0.22 * (nb - k)); }
+        for (let k = 1; k < nb; k++) if (bounds[k] < bounds[k - 1] + 0.22) bounds[k] = bounds[k - 1] + 0.22;
+        for (let k = nb - 1; k >= 1; k--) if (bounds[k] > bounds[k + 1] - 0.22) bounds[k] = bounds[k + 1] - 0.22;
       }
-      const LS = lockSpecs ? lockSpecs[k] : null;
-      if (LS) {
-        ({ layout, enter, exit, hold, params, decor, treat, treatP, cam, camP } = LS);
-        if (!J.ENTER[enter]) enter = 'blur'; if (!J.EXIT[exit]) exit = 'blur'; if (!J.HOLD[hold]) hold = 'still';
-        if (!J.TREAT[treat]) { treat = 'none'; treatP = {}; } if (!J.CAMERA[cam]) { cam = 'push'; camP = {}; }
-        decor = (decor || []).filter(d => J.DECOR[d.id]);
-        weightGrow = !!LS.weightGrow; sch = LS.scheme | 0; cutSeed = LS.seed; LD = J.LAYOUTS[layout];
-        bg = LS.bg && J.BG[LS.bg] ? LS.bg : 'none'; if (bg !== 'none') { lineBg = bg; lineBgP = LS.bgP || {}; }
-        inDur = LS.inDur; outDur = LS.outDur;
-      }
-      // このカットだけの指定: applied on top of the draw with its own random stream, so changing one cut never
-      // shifts the other cuts (history below keeps what was drawn, as if nothing had been changed here)
-      const drawn = { layout, enter, exit, hold, treat, cam, decor: decor.map(d => d.id) };
-      let techBgP = null;
-      if (tech.layout && J.LAYOUTS[tech.layout] && !J.LAYOUTS[tech.layout].special) {
-        layout = tech.layout; LD = J.LAYOUTS[layout];
-        try { params = LD.plan(J.rng(J.h(lineSeed, k, 91)), { text: txt, n: nn, W: LW, H: LH, dur }, st); } catch (e) {}
-      }
-      if (tech.enter && J.ENTER[tech.enter]) enter = tech.enter;
-      if (tech.exit && J.EXIT[tech.exit]) exit = tech.exit;
-      if (tech.hold && J.HOLD[tech.hold]) hold = tech.hold;
-      if (tech.decor !== undefined) {
-        if (!tech.decor || tech.decor === 'none' || !J.DECOR[tech.decor]) decor = [];
-        else decor = [decorParams(J.rng(J.h(lineSeed, k, 92)), tech.decor)];
-      }
-      if (tech.treat && J.TREAT[tech.treat]) {
-        treat = tech.treat;
-        treatP = J.TREAT[treat].plan ? J.TREAT[treat].plan(J.rng(J.h(lineSeed, k, 93)), st) : {};
-      }
-      if (tech.bg && J.BG[tech.bg]) {
-        bg = tech.bg;
-        techBgP = J.BG[bg].plan ? J.BG[bg].plan(J.rng(J.h(lineSeed, k, 94)), st) : {};
-      }
-      if (tech.cam && J.CAMERA[tech.cam]) {
-        cam = tech.cam;
-        camP = J.CAMERA[cam].plan ? J.CAMERA[cam].plan(J.rng(J.h(lineSeed, k, 95)), st) : {};
-      }
-      if (tech.enter || tech.exit) {               // keep the (locked) durations unless the motions changed
-        const [i2, o2] = durs(enter, exit);
-        if (tech.enter && J.ENTER[tech.enter]) inDur = i2;
-        if (tech.exit && J.EXIT[tech.exit]) outDur = o2;
-      }
-      // cut-to-cut transition (replaces the previous cut's exit and this cut's entrance)
-      const prevCut = plan.cuts[plan.cuts.length - 1];
-      let trans = null, transP = {}, transDur = 0, morph = null;
-      const joinSaved = { enter, inDur, prevExit: prevCut && prevCut.exit, prevOut: prevCut && prevCut.outDur };
-      // a locked line keeps its own exit: the next (unlocked) line may not replace it with a transition / morph
-      const prevLockedOther = prevCut && prevCut.line !== li && !LS && ((project.overrides || {})[prevCut.line] || {}).lock;
-      const canTrans = prevCut && Math.abs(prevCut.end - cs) < 0.06 && prevCut.layout !== 'interlude' && dur > 0.5 && !prevLockedOther;
-      // 統一感: モーフ — the next part of the same line grows out of this one (shared characters glide, the rest melts)
-      if (LS) {                                       // locked: the same join as before, when the cuts still touch
-        if (canTrans && LS.morph) { morph = { dur: LS.morph.dur }; prevCut.exit = 'cut'; prevCut.outDur = 0; }
-        else if (canTrans && LS.trans && J.TRANS[LS.trans]) { trans = LS.trans; transP = LS.transP || {}; transDur = LS.transDur; prevCut.exit = 'cut'; prevCut.outDur = 0; }
-      } else if (canTrans && UU && k > 0 && !kime && (again ? again.morph : rng.chance(u.recap ? 0.85 : 0.4))) {
-        morph = { dur: J.clamp(dur * 0.45, 0.28, 0.6) };
-        enter = 'cut'; inDur = 0.12; prevCut.exit = 'cut'; prevCut.outDur = 0;
-      } else if (canTrans && again && !ov.trans) {    // 統一感: a repeated line joins its cuts the same way as the first time
-        if (again.trans && J.TRANS[again.trans]) {
-          trans = again.trans; transP = again.transP || {}; transDur = again.transDur;
-          enter = 'cut'; inDur = 0.12; prevCut.exit = 'cut'; prevCut.outDur = 0;
+      // scheme per line
+      if (nSchemes > 1 && li > 0 && (U && !isLocalReroll ? U.sectionStart(li) && rng.chance(0.25 + fx.bgSwitch) : rng.chance(fx.bgSwitch * (ln.impact ? 1.8 : 1)))) schemeIdx = (schemeIdx + 1 + rng.int(0, nSchemes - 2)) % nSchemes;
+      // background graphic: chosen per line, occasionally re-rolled per cut
+      let lineBg = ov.bg && J.BG[ov.bg] ? ov.bg : pickBg(rng, st, en, fx, bgHistory);
+      bgHistory.push(lineBg);
+      let lineBgP = J.BG[lineBg] && J.BG[lineBg].plan ? J.BG[lineBg].plan(rng, st) : {};
+      let firstCrossJoin = null;
+      units.forEach((u, k) => {
+        const cs = bounds[k], ce = bounds[k + 1], dur = ce - cs;
+        const halves = zones ? splitHalf(u.text, plan.lang) : null;               // 中央を空ける: 「花が」｜「咲いた」
+        const txt = halves ? halves[0] : u.text;
+        const nn = Math.max(...(halves || [u.text]).map(t => [...t.replace(/\s+/g, '')].length));
+        const emph = kime || ln.impact && (k === 0 || u.recap) || ln.emph.some(w => u.text.includes(w));
+        const Z = zoneOf(li), LW = Z ? Z.w : W, LH = Z ? Z.h : H;       // the frame this cut is laid out in
+        const UU = U && !ovAny && !isLocalReroll ? U : null;            // per-line settings & local reroll win over 統一感
+        const tech = cutTechOf(ov, k);                                  // このカットだけの指定
+        let layout = ov.layout && J.LAYOUTS[ov.layout] ? ov.layout : pickLayout(rng, st, en, nn, dur, history, emph, u.recap, LH > LW);
+        if (UU) layout = UU.layout(li, layout, { nn, dur, emph, kime, rng, portrait: LH > LW, recap: u.recap });
+        let enter = ov.enter && J.ENTER[ov.enter] ? ov.enter : pickEnter(rng, st, en, layout, dur, history, emph, nn);
+        let exit = ov.exit && J.EXIT[ov.exit] ? ov.exit : pickExit(rng, st, en, layout, dur, k === units.length - 1, history);
+        let hold = ov.hold && J.HOLD[ov.hold] ? ov.hold : pickHold(rng, en, fx, history);
+        let weightGrow = false;
+        if (UU) {
+          enter = UU.enter(li, enter, { layout, dur, emph, kime, rng, nn });
+          exit = UU.exit(li, exit, { layout, dur, kime, rng });
+          hold = UU.hold(li, hold, { kime, rng });
+          weightGrow = UU.weightGrow({ kime, nn, rng, dur });
+          if (weightGrow) enter = UU.softEnter(enter, rng);
         }
-      } else if (canTrans) {
-        trans = ov.trans && J.TRANS[ov.trans] ? ov.trans : pickTrans(rng, st, en, fx, emph, history);
-        if (trans && UU) trans = UU.trans(li, trans, { rng });
-        if (trans) {
+        const durs = (en2, ex2) => {
+          let a = J.clamp(dur * 0.36, 0.12, 0.6);
+          if (en2 === 'type') a = J.clamp(nn * 0.055 + 0.1, 0.15, dur * 0.65);
+          if (en2 === 'assemble') a = J.clamp(dur * 0.45, 0.22, 0.75);
+          if (J.ENTER[en2] && J.ENTER[en2].inDur) a = J.ENTER[en2].inDur(dur, nn);
+          if (en2 === 'cut') a = 0.12;
+          let b = ex2 === 'cut' ? 0 : J.clamp(dur * 0.3, 0.14, 0.55);
+          if (['explode', 'fall', 'drift'].includes(ex2)) b = J.clamp(dur * 0.38, 0.25, 0.7);
+          if (J.EXIT[ex2] && J.EXIT[ex2].outDur) b = J.EXIT[ex2].outDur(dur, nn);
+          if (a + b > dur * 0.92) { const f = dur * 0.92 / (a + b); a *= f; b *= f; }
+          return [a, b];
+        };
+        let [inDur, outDur] = durs(enter, exit);
+        let sch = schemeIdx;
+        if ((!U || isLocalReroll) && nSchemes > 1 && k > 0 && rng.chance(0.12 * fx.bgSwitch)) sch = (schemeIdx + 1) % nSchemes;
+        let LD = J.LAYOUTS[layout];
+        let params = LD.plan(rng, { text: txt, n: nn, W: LW, H: LH, dur }, st);
+        let decor = Array.isArray(ov.decor) ? ov.decor.filter(id => J.DECOR[id]).map(id => decorParams(rng, id)) : pickDecor(rng, st, en, fx, layout, history);
+        let treat = ov.treat && J.TREAT[ov.treat] ? ov.treat : pickTreat(rng, st, en, fx, LD, emph, history);
+        if (UU) { decor = UU.decor(li, decor, { layout, kime, rng }); treat = UU.treat(li, treat, { kime, rng, LD }); }
+        let treatP = J.TREAT[treat].plan ? J.TREAT[treat].plan(rng, st) : {};
+        if (!ov.bg && k > 0 && (!U || isLocalReroll) && rng.chance(0.18 * fx.bgSwitch + 0.04)) { lineBg = pickBg(rng, st, en, fx, bgHistory); lineBgP = J.BG[lineBg].plan ? J.BG[lineBg].plan(rng, st) : {}; }
+        let bg = LD.busy && !(J.BG[lineBg] && J.BG[lineBg].subtle) ? 'none' : lineBg;
+        let cam = ov.cam && J.CAMERA[ov.cam] ? ov.cam : pickCam(rng, st, en, fx, LD, emph, history);
+        if (UU) cam = UU.cam(li, cam, { kime, emph, rng });
+        let camP = J.CAMERA[cam].plan ? J.CAMERA[cam].plan(rng, st) : {};
+        let cutSeed = J.h(lineSeed, k, 17);
+        // 統一感: a line that comes back (サビ etc.) is shown exactly as the first time
+        const again = UU ? UU.again(li, k, txt) : null;
+        if (again) {
+          ({ layout, enter, exit, hold, params, decor, treat, treatP, cam, camP, weightGrow } = again);
+          sch = again.scheme; cutSeed = again.seed; LD = J.LAYOUTS[layout];
+          if (again.bg && again.bg !== 'none') { bg = again.bg; lineBgP = again.bgP; lineBg = bg; }
+          [inDur, outDur] = durs(enter, exit);
+        }
+        const LS = lockSpecs ? lockSpecs[k] : null;
+        if (LS) {
+          ({ layout, enter, exit, hold, params, decor, treat, treatP, cam, camP } = LS);
+          if (!J.ENTER[enter]) enter = 'blur'; if (!J.EXIT[exit]) exit = 'blur'; if (!J.HOLD[hold]) hold = 'still';
+          if (!J.TREAT[treat]) { treat = 'none'; treatP = {}; } if (!J.CAMERA[cam]) { cam = 'push'; camP = {}; }
+          decor = (decor || []).filter(d => J.DECOR[d.id]);
+          weightGrow = !!LS.weightGrow; sch = LS.scheme | 0; cutSeed = LS.seed; LD = J.LAYOUTS[layout];
+          bg = LS.bg && J.BG[LS.bg] ? LS.bg : 'none'; if (bg !== 'none') { lineBg = bg; lineBgP = LS.bgP || {}; }
+          inDur = LS.inDur; outDur = LS.outDur;
+        }
+        // このカットだけの指定: applied on top of the draw with its own random stream, so changing one cut never
+        // shifts the other cuts (history below keeps what was drawn, as if nothing had been changed here)
+        const drawn = { layout, enter, exit, hold, treat, cam, decor: decor.map(d => d.id) };
+        let techBgP = null;
+        if (tech.layout && J.LAYOUTS[tech.layout] && !J.LAYOUTS[tech.layout].special) {
+          layout = tech.layout; LD = J.LAYOUTS[layout];
+          try { params = LD.plan(J.rng(J.h(lineSeed, k, 91)), { text: txt, n: nn, W: LW, H: LH, dur }, st); } catch (e) {}
+        }
+        if (tech.enter && J.ENTER[tech.enter]) enter = tech.enter;
+        if (tech.exit && J.EXIT[tech.exit]) exit = tech.exit;
+        if (tech.hold && J.HOLD[tech.hold]) hold = tech.hold;
+        if (tech.decor !== undefined) {
+          if (!tech.decor || tech.decor === 'none' || !J.DECOR[tech.decor]) decor = [];
+          else decor = [decorParams(J.rng(J.h(lineSeed, k, 92)), tech.decor)];
+        }
+        if (tech.treat && J.TREAT[tech.treat]) {
+          treat = tech.treat;
+          treatP = J.TREAT[treat].plan ? J.TREAT[treat].plan(J.rng(J.h(lineSeed, k, 93)), st) : {};
+        }
+        if (tech.bg && J.BG[tech.bg]) {
+          bg = tech.bg;
+          techBgP = J.BG[bg].plan ? J.BG[bg].plan(J.rng(J.h(lineSeed, k, 94)), st) : {};
+        }
+        if (tech.cam && J.CAMERA[tech.cam]) {
+          cam = tech.cam;
+          camP = J.CAMERA[cam].plan ? J.CAMERA[cam].plan(J.rng(J.h(lineSeed, k, 95)), st) : {};
+        }
+        if (tech.enter || tech.exit) {               // keep the (locked) durations unless the motions changed
+          const [i2, o2] = durs(enter, exit);
+          if (tech.enter && J.ENTER[tech.enter]) inDur = i2;
+          if (tech.exit && J.EXIT[tech.exit]) outDur = o2;
+        }
+        // cut-to-cut transition (replaces the previous cut's exit and this cut's entrance)
+        const prevCut = plan.cuts[plan.cuts.length - 1];
+        const setPrevExit = (ex, od) => { if (!prevCut) return; prevCut.exit = ex; prevCut.outDur = od; if (prevCut.companion) { prevCut.companion.exit = ex; prevCut.companion.outDur = od; } };
+        let trans = null, transP = {}, transDur = 0, morph = null;
+        const joinSaved = { enter, inDur, prevExit: prevCut && prevCut.exit, prevOut: prevCut && prevCut.outDur };
+        // Always consume the base transition draw first so locking/unlocking the previous line never shifts rng or history;
+        // if the previous line is locked with its own (non-'cut') exit, undo the join right after recording drawn.trans.
+        const prevOv = prevCut && prevCut.line !== li ? ((project.overrides || {})[prevCut.line] || {}) : null;
+        const prevLockedOther = !!(prevOv && !LS && (prevOv.lock || Array.isArray(prevOv.keptCuts)));
+        const canTrans = prevCut && Math.abs(prevCut.end - cs) < 0.06 && prevCut.layout !== 'interlude' && dur > 0.5;
+        // 統一感: モーフ — the next part of the same line grows out of this one (shared characters glide, the rest melts)
+        if (LS) {                                       // locked: the same join as before, when the cuts still touch
+          if (canTrans && LS.morph) { morph = { dur: LS.morph.dur }; setPrevExit('cut', 0); }
+          else if (canTrans && LS.trans && J.TRANS[LS.trans]) { trans = LS.trans; transP = LS.transP || {}; transDur = LS.transDur; setPrevExit('cut', 0); }
+        } else if (canTrans && UU && k > 0 && !kime && (again ? again.morph : rng.chance(u.recap ? 0.85 : 0.4))) {
+          morph = { dur: J.clamp(dur * 0.45, 0.28, 0.6) };
+          enter = 'cut'; inDur = 0.12; setPrevExit('cut', 0);
+        } else if (canTrans && again && !ov.trans) {    // 統一感: a repeated line joins its cuts the same way as the first time
+          if (again.trans && J.TRANS[again.trans]) {
+            trans = again.trans; transP = again.transP || {}; transDur = again.transDur;
+            enter = 'cut'; inDur = 0.12; setPrevExit('cut', 0);
+          }
+        } else if (canTrans) {
+          trans = ov.trans && J.TRANS[ov.trans] ? ov.trans : pickTrans(rng, st, en, fx, emph, history);
+          if (trans && UU) trans = UU.trans(li, trans, { rng });
+          if (trans) {
+            const TD = J.TRANS[trans];
+            transDur = J.clamp(TD.dur || 0.35, 0.12, Math.min(0.6, dur * 0.45));
+            transP = TD.plan ? TD.plan(rng, st) : {};
+            enter = 'cut'; inDur = 0.12;
+            setPrevExit('cut', 0);
+          }
+        }
+        drawn.trans = trans;
+        if (!LS && prevLockedOther && joinSaved.prevExit !== 'cut' && !tech.trans) {
+          if (trans || morph) { enter = joinSaved.enter; inDur = joinSaved.inDur; setPrevExit(joinSaved.prevExit, joinSaved.prevOut); }
+          trans = null; transP = {}; transDur = 0; morph = null;
+        }
+        if (isLocalReroll && k === 0 && prevCut && prevCut.line !== li && tech.trans === undefined) {
+          // Local reroll of line li must not alter line li-1's exit: match whether the base draw joined across this boundary
+          if (!baseCrossJoin) {
+            if (trans || morph) { enter = joinSaved.enter; inDur = joinSaved.inDur; setPrevExit(joinSaved.prevExit, joinSaved.prevOut); }
+            trans = null; transP = {}; transDur = 0; morph = null;
+          } else if (!trans && !morph) {
+            trans = baseCrossJoin.trans; transP = baseCrossJoin.transP; transDur = baseCrossJoin.transDur; morph = baseCrossJoin.morph;
+            enter = 'cut'; inDur = 0.12; setPrevExit('cut', 0);
+          }
+        }
+        if (tech.trans === 'none') {                  // このカットだけ「つなぎなし」: undo the join
+          if (trans || morph) { enter = joinSaved.enter; inDur = joinSaved.inDur; setPrevExit(joinSaved.prevExit, joinSaved.prevOut); }
+          trans = null; transP = {}; transDur = 0; morph = null;
+        } else if (tech.trans && J.TRANS[tech.trans] && canTrans) {
+          morph = null;
+          trans = tech.trans;
           const TD = J.TRANS[trans];
           transDur = J.clamp(TD.dur || 0.35, 0.12, Math.min(0.6, dur * 0.45));
-          transP = TD.plan ? TD.plan(rng, st) : {};
-          enter = 'cut'; inDur = 0.12;
-          prevCut.exit = 'cut'; prevCut.outDur = 0;
+          transP = TD.plan ? TD.plan(J.rng(J.h(lineSeed, k, 96)), st) : {};
         }
+        if (trans && canTrans) {
+          enter = 'cut'; inDur = 0.12;
+          setPrevExit('cut', 0);
+        }
+        if (k === 0 && prevCut && prevCut.line !== li && (trans || morph)) firstCrossJoin = { trans, transP, transDur, morph };
+        const cut = makeCut({ text: txt, lineText: ln.text, note: ln.note, line: li, start: cs, end: ce, layout, enter, exit, hold, inDur, outDur, params, decor, scheme: sch, seed: cutSeed, emph, recap: !!u.recap, words: J.chunkText(txt), stagger: LS && LS.stagger != null ? LS.stagger : rng.range(0.025, 0.06),
+          treat, treatP, bg, bgP: techBgP || (bg === lineBg ? lineBgP : {}), cam, camP, trans, transP, transDur, zone: Z, utext: u.text });
+        if ((kime && !isLocalReroll) || (LS && LS.kime)) cut.kime = true;
+        if (weightGrow) cut.weightGrow = true;
+        if (morph) cut.morph = morph;
+        if (UU) UU.remember(li, k, txt, cut);
+        if (zones) splitCut(cut, halves, zones, st, dur, LS);
+        // 文字整列: effects don't pile up — one decoration, no text treatment on top of it
+        if (plan.typeset) { cut.decor = cut.decor.slice(0, 1); if (cut.decor.length && cut.treat !== 'none') { cut.treat = 'none'; cut.treatP = {}; } }
+        plan.cuts.push(cut);
+        const evMark = plan.events.length;
+        // history = what the draw gave (with the usual join), so a per-cut pick never shifts the later cuts
+        const hist = { layout, enter, exit, hold, treat, cam, trans, decor: decor.map(d => d.id) };
+        for (const g of Object.keys(hist)) if (tech[g] !== undefined && drawn[g] !== undefined) hist[g] = g === 'enter' && drawn.trans ? 'cut' : drawn[g];
+        history.push(hist);
+        // events at cut start — durations are on a 24fps timebase so every output rate looks the same
+        const g = fx.glitch * (st.glitchBoost || 1);
+        const fxOn = k2 => en.fx == null || en.fx[k2] !== false;
+        const F = 1 / 24;
+        if (fxOn('chroma')) addEvent(cs, 'chroma', 1.4 + rng.range(0, 2) * fx.chroma + (emph ? 2.5 : 0), 0.25);
+        if (fxOn('slice') && rng.chance(g * 0.5 + (emph ? 0.3 : 0))) addEvent(cs, 'slice', 0.6 + rng.range(0, 0.8) * g + (emph ? 0.5 : 0), rng.pick([2, 3, 4]) * F);
+        if (fxOn('block') && rng.chance(g * 0.22)) addEvent(cs + rng.range(0, 0.05), 'block', 0.5 + g, rng.pick([2, 4]) * F);
+        if (fxOn('shake') && (emph || rng.chance(fx.motion * 0.18))) addEvent(cs, 'shake', (emph ? 1 : 0.5) * fx.motion, 0.3);
+        if (fxOn('flash') && fx.flash && (ln.impact && k === 0 || (kime && !isLocalReroll))) addEvent(cs, 'flash', 1, 3 * F);
+        if (kime && !isLocalReroll) {                // キメ: a hard accent where the line lands
+          if (fxOn('zoom')) addEvent(cs, 'zoom', 1.1, 0.25);
+          if (fxOn('shake')) addEvent(cs + 0.04, 'shake', 1.1 * Math.max(0.5, fx.motion), 0.35);
+        }
+        if (fxOn('invert') && rng.chance(0.035 * g)) addEvent(cs, 'invert', 1, 2 * F);
+        if (fxOn('zoom') && (emph && rng.chance(0.6) || rng.chance(0.06 * fx.motion))) addEvent(cs, 'zoom', 0.7 + 0.5 * fx.motion, 0.22);
+        if (fxOn('mosaic') && rng.chance(0.04 * g)) addEvent(cs, 'mosaic', 1, 3 * F);
+        if (fxOn('slice') && dur > 0.8 && rng.chance(g * 0.4)) addEvent(cs + rng.range(0.35, 0.8) * dur, 'slice', 0.4 + g * 0.4, 2 * F);
+        // the newer effect library: at most one per cut boundary (plus rare mid-cut accents)
+        if (plan.cuts.length > 1 || k > 0 || li > 0) {
+          const pick = pickFx(rng, st, en, fx, emph, fxHistory, 'edge');
+          if (pick) { const D2 = J.FXE[pick]; const d = (D2.dur || 4) * F; addEvent(cs - (D2.pre ? D2.pre * F : 0), pick, (D2.amp || 1) * (0.7 + 0.5 * g + (emph ? 0.3 : 0)), d); fxHistory.push(pick); }
+        }
+        if (dur > 1.1) { const pick = pickFx(rng, st, en, fx, emph, fxHistory, 'mid'); if (pick) { const D2 = J.FXE[pick]; addEvent(cs + rng.range(0.4, 0.75) * dur, pick, (D2.amp || 1) * (0.5 + 0.4 * g), (D2.dur || 3) * F); } }
+        if (LS && Array.isArray(LS.events)) { plan.events.splice(evMark); for (const e of LS.events) plan.events.push({ t: cs + e.dt, type: e.type, amp: e.amp, dur: e.dur }); }
+        // 文字整列: at most one screen effect per cut besides the colour split (the キメ line keeps its accents)
+        if (plan.typeset && !cut.kime && !LS) {
+          const mine = plan.events.splice(evMark);
+          let extra = 0;
+          for (const e of mine) if (e.type === 'chroma' || e.type === 'shake' && emph || extra++ < 1) plan.events.push(e);
+        }
+        for (let q = evMark; q < plan.events.length; q++) evOwner.set(plan.events[q], cut);   // which cut each accent came from (for ロック)
+      });
+      // interlude in long gaps
+      const nextStart = li < parsed.lines.length - 1 ? tm.starts[li + 1] : null;
+      if (nextStart != null && nextStart - visEnd > 1.3 && !parsed.lines[li + 1].interlude) {
+        const r2 = J.rng(J.h(baseSeed, 404));
+        plan.cuts.push(makeCut({ text: title || '', lineText: '', line: li, start: visEnd, end: nextStart, layout: 'interlude', enter: 'blur', exit: 'blur', hold: 'still', inDur: 0.3, outDur: 0.3, params: J.LAYOUTS.interlude.plan(r2), decor: pickDecor(r2, st, en, Object.assign({}, fx, { decor: 1 }), 'interlude'), scheme: schemeIdx, seed: J.h(baseSeed, 405) }));
       }
-      drawn.trans = trans;
-      if (tech.trans === 'none') {                  // このカットだけ「つなぎなし」: undo the join
-        if (trans || morph) { enter = joinSaved.enter; inDur = joinSaved.inDur; if (prevCut) { prevCut.exit = joinSaved.prevExit; prevCut.outDur = joinSaved.prevOut; } }
-        trans = null; transP = {}; transDur = 0; morph = null;
-      } else if (tech.trans && J.TRANS[tech.trans] && canTrans) {
-        morph = null;
-        trans = tech.trans;
-        const TD = J.TRANS[trans];
-        transDur = J.clamp(TD.dur || 0.35, 0.12, Math.min(0.6, dur * 0.45));
-        transP = TD.plan ? TD.plan(J.rng(J.h(lineSeed, k, 96)), st) : {};
-      }
-      if (trans && canTrans) {
-        enter = 'cut'; inDur = 0.12;
-        prevCut.exit = 'cut'; prevCut.outDur = 0;
-      }
-      const cut = makeCut({ text: txt, lineText: ln.text, note: ln.note, line: li, start: cs, end: ce, layout, enter, exit, hold, inDur, outDur, params, decor, scheme: sch, seed: cutSeed, emph, recap: !!u.recap, words: J.chunkText(txt), stagger: rng.range(0.025, 0.06),
-        treat, treatP, bg, bgP: techBgP || (bg === lineBg ? lineBgP : {}), cam, camP, trans, transP, transDur, zone: Z, utext: u.text });
-      if (kime || (LS && LS.kime)) cut.kime = true;
-      if (weightGrow) cut.weightGrow = true;
-      if (morph) cut.morph = morph;
-      if (UU) UU.remember(li, k, txt, cut);
-      if (zones) splitCut(cut, halves, zones, st, dur, LS);
-      // 文字整列: effects don't pile up — one decoration, no text treatment on top of it
-      if (plan.typeset) { cut.decor = cut.decor.slice(0, 1); if (cut.decor.length && cut.treat !== 'none') { cut.treat = 'none'; cut.treatP = {}; } }
-      plan.cuts.push(cut);
-      const evMark = plan.events.length;
-      // history = what the draw gave (with the usual join), so a per-cut pick never shifts the later cuts
-      const hist = { layout, enter, exit, hold, treat, cam, trans, decor: decor.map(d => d.id) };
-      for (const g of Object.keys(hist)) if (tech[g] !== undefined && drawn[g] !== undefined) hist[g] = g === 'enter' && drawn.trans ? 'cut' : drawn[g];
-      history.push(hist);
-      // events at cut start
-      // events at cut start — durations are on a 24fps timebase so every output rate looks the same
-      const g = fx.glitch * (st.glitchBoost || 1);
-      const fxOn = k2 => en.fx == null || en.fx[k2] !== false;
-      const F = 1 / 24;
-      if (fxOn('chroma')) addEvent(cs, 'chroma', 1.4 + rng.range(0, 2) * fx.chroma + (emph ? 2.5 : 0), 0.25);
-      if (fxOn('slice') && rng.chance(g * 0.5 + (emph ? 0.3 : 0))) addEvent(cs, 'slice', 0.6 + rng.range(0, 0.8) * g + (emph ? 0.5 : 0), rng.pick([2, 3, 4]) * F);
-      if (fxOn('block') && rng.chance(g * 0.22)) addEvent(cs + rng.range(0, 0.05), 'block', 0.5 + g, rng.pick([2, 4]) * F);
-      if (fxOn('shake') && (emph || rng.chance(fx.motion * 0.18))) addEvent(cs, 'shake', (emph ? 1 : 0.5) * fx.motion, 0.3);
-      if (fxOn('flash') && fx.flash && (ln.impact && k === 0 || kime)) addEvent(cs, 'flash', 1, 3 * F);
-      if (kime) {                                  // キメ: a hard accent where the line lands
-        if (fxOn('zoom')) addEvent(cs, 'zoom', 1.1, 0.25);
-        if (fxOn('shake')) addEvent(cs + 0.04, 'shake', 1.1 * Math.max(0.5, fx.motion), 0.35);
-      }
-      if (fxOn('invert') && rng.chance(0.035 * g)) addEvent(cs, 'invert', 1, 2 * F);
-      if (fxOn('zoom') && (emph && rng.chance(0.6) || rng.chance(0.06 * fx.motion))) addEvent(cs, 'zoom', 0.7 + 0.5 * fx.motion, 0.22);
-      if (fxOn('mosaic') && rng.chance(0.04 * g)) addEvent(cs, 'mosaic', 1, 3 * F);
-      if (fxOn('slice') && dur > 0.8 && rng.chance(g * 0.4)) addEvent(cs + rng.range(0.35, 0.8) * dur, 'slice', 0.4 + g * 0.4, 2 * F);
-      // the newer effect library: at most one per cut boundary (plus rare mid-cut accents)
-      if (plan.cuts.length > 1 || k > 0 || li > 0) {
-        const pick = pickFx(rng, st, en, fx, emph, fxHistory, 'edge');
-        if (pick) { const D2 = J.FXE[pick]; const d = (D2.dur || 4) * F; addEvent(cs - (D2.pre ? D2.pre * F : 0), pick, (D2.amp || 1) * (0.7 + 0.5 * g + (emph ? 0.3 : 0)), d); fxHistory.push(pick); }
-      }
-      if (dur > 1.1) { const pick = pickFx(rng, st, en, fx, emph, fxHistory, 'mid'); if (pick) { const D2 = J.FXE[pick]; addEvent(cs + rng.range(0.4, 0.75) * dur, pick, (D2.amp || 1) * (0.5 + 0.4 * g), (D2.dur || 3) * F); } }
-      if (LS && Array.isArray(LS.events)) { plan.events.splice(evMark); for (const e of LS.events) plan.events.push({ t: cs + e.dt, type: e.type, amp: e.amp, dur: e.dur }); }
-      // 文字整列: at most one screen effect per cut besides the colour split (the キメ line keeps its accents)
-      if (plan.typeset && !cut.kime && !LS) {
-        const mine = plan.events.splice(evMark);
-        let extra = 0;
-        for (const e of mine) if (e.type === 'chroma' || e.type === 'shake' && emph || extra++ < 1) plan.events.push(e);
-      }
-      for (let q = evMark; q < plan.events.length; q++) evOwner.set(plan.events[q], cut);   // which cut each accent came from (for ロック)
-    });
-    // interlude in long gaps
-    const nextStart = li < parsed.lines.length - 1 ? tm.starts[li + 1] : null;
-    if (nextStart != null && nextStart - visEnd > 1.3 && !parsed.lines[li + 1].interlude) {
-      const r2 = J.rng(J.h(lineSeed, 404));
-      plan.cuts.push(makeCut({ text: title || '', lineText: '', line: li, start: visEnd, end: nextStart, layout: 'interlude', enter: 'blur', exit: 'blur', hold: 'still', inDur: 0.3, outDur: 0.3, params: J.LAYOUTS.interlude.plan(r2), decor: pickDecor(r2, st, en, Object.assign({}, fx, { decor: 1 }), 'interlude'), scheme: schemeIdx, seed: J.h(lineSeed, 405) }));
+      return firstCrossJoin;
+    };
+
+    if (!snapCuts && !hasLocalReroll) {
+      runLinePass(baseSeed, null, false, null);
+    } else {
+      const saveState = () => ({ schemeIdx, history: history.slice(), bgHistory: bgHistory.slice(), fxHistory: fxHistory.slice(), u: U ? U.snap() : null });
+      const loadState = st2 => {
+        schemeIdx = st2.schemeIdx;
+        history.length = 0; history.push(...st2.history);
+        bgHistory.length = 0; bgHistory.push(...st2.bgHistory);
+        fxHistory.length = 0; fxHistory.push(...st2.fxHistory);
+        if (U && st2.u) U.restore(st2.u);
+      };
+      const cutMark = plan.cuts.length, evMark0 = plan.events.length;
+      const prevC = cutMark ? plan.cuts[cutMark - 1] : null;
+      const prevSaved = prevC ? { exit: prevC.exit, outDur: prevC.outDur } : null;
+      const pre = saveState();
+      const baseJoin = runLinePass(baseSeed, null, false, null);
+      const post = saveState();
+      plan.cuts.length = cutMark; plan.events.length = evMark0;
+      if (prevC) { prevC.exit = prevSaved.exit; prevC.outDur = prevSaved.outDur; if (prevC.companion) { prevC.companion.exit = prevSaved.exit; prevC.companion.outDur = prevSaved.outDur; } }
+      loadState(pre);
+      runLinePass(activeSeed, snapCuts, hasLocalReroll, baseJoin);
+      loadState(post);
     }
   });
   plan.cuts.sort((a, b) => a.start - b.start);
@@ -3399,6 +3543,17 @@ function makeUnify(lines, C) {
         cam: cut.cam, camP: cut.camP, scheme: cut.scheme, seed: cut.seed, bg: cut.bg, bgP: cut.bgP, weightGrow: !!cut.weightGrow, morph: !!cut.morph,
         trans: cut.trans || null, transP: cut.transP, transDur: cut.transDur };
     },
+    snap() {
+      const p = new Map(); for (const [k, v] of pals) p.set(k, Object.fromEntries(Object.entries(v).map(([g, a]) => [g, a.slice()])));
+      const sp = new Map(); for (const [k, v] of specs) sp.set(k, v.slice());
+      return { pals: p, last: new Map(last), strongRun: new Map(strongRun), specs: sp };
+    },
+    restore(S2) {
+      pals.clear(); for (const [k, v] of S2.pals) pals.set(k, Object.fromEntries(Object.entries(v).map(([g, a]) => [g, a.slice()])));
+      last.clear(); for (const [k, v] of S2.last) last.set(k, v);
+      strongRun.clear(); for (const [k, v] of S2.strongRun) strongRun.set(k, v);
+      specs.clear(); for (const [k, v] of S2.specs) specs.set(k, v.slice());
+    },
   };
 }
 
@@ -3443,7 +3598,7 @@ function splitCut(cut, halves, zones, st, dur, LS) {
 J.lineSnapshot = (plan, li) => {
   const cuts = plan.cuts.filter(c => c.line === li && c.utext != null);
   if (!cuts.length) return null;
-  const S = JSON.parse(JSON.stringify(cuts.map(c => ({ utext: c.utext, layout: c.layout, enter: c.enter, exit: c.exit, hold: c.hold, inDur: c.inDur, outDur: c.outDur,
+  const S = JSON.parse(JSON.stringify(cuts.map(c => ({ utext: c.utext, layout: c.layout, enter: c.enter, exit: c.exit, hold: c.hold, inDur: c.inDur, outDur: c.outDur, stagger: c.stagger,
     params: c.params, decor: c.decor, treat: c.treat, treatP: c.treatP, bg: c.bg, bgP: c.bgP, cam: c.cam, camP: c.camP, scheme: c.scheme, seed: c.seed,
     trans: c.trans, transP: c.transP, transDur: c.transDur, morph: c.morph || null, weightGrow: !!c.weightGrow, kime: !!c.kime, recap: !!c.recap, twinParams: c.companion ? c.companion.params : null, events: [] }))));
   // each accent belongs to the cut it plays in (the ones just before a cut start belong to that cut)
@@ -3457,6 +3612,18 @@ J.lineSnapshot = (plan, li) => {
     if (k >= 0) S[k].events.push({ dt: +(e.t - cuts[k].start).toFixed(4), type: e.type, amp: e.amp, dur: e.dur });
   }
   return S;
+};
+J.titleSnapshot = (plan) => {
+  const c = plan.cuts.find(x => x.layout === 'title' && x.line === -1);
+  if (!c) return null;
+  return JSON.parse(JSON.stringify({ enter: c.enter, exit: c.exit, hold: c.hold, params: c.params, decor: c.decor, cam: c.cam, camP: c.camP, scheme: c.scheme, seed: c.seed }));
+};
+J.interludeSnapshot = (plan, li) => {
+  const c = plan.cuts.find(x => x.layout === 'interlude' && x.line === li);
+  if (!c) return null;
+  const evs = [];
+  for (const e of plan.events) if (plan.evOwner && plan.evOwner.get(e) === c) evs.push({ dt: +(e.t - c.start).toFixed(4), type: e.type, amp: e.amp, dur: e.dur });
+  return JSON.parse(JSON.stringify({ bg: c.bg, bgP: c.bgP, decor: c.decor, cam: c.cam, camP: c.camP, scheme: c.scheme, seed: c.seed, events: evs }));
 };
 
 /* side bands for 中央を空ける: [a, b] in design pixels. Wide frames: left / right thirds (a little narrower on 21:9);
@@ -4084,6 +4251,20 @@ class Renderer {
     // ---------- post ----------
     if (!opt.noPost) this.post(ctx, plan, t, tq, step, sc, scale, opt, allowFilter);
     if (key && !opt.noPost) this.keyFinish(ctx, key, opt);
+    if (!opt.noPost && plan.fadeOut && plan.fadeOut.video > 0) this.fadeFinish(ctx, plan, t, key, opt);
+  }
+
+  fadeFinish(ctx, plan, t, key, opt) {
+    const fv = plan.fadeOut.video, endT = opt.fadeEnd != null ? opt.fadeEnd : plan.duration;
+    if (!(fv > 0) || t <= endT - fv) return;
+    const u = J.clamp((t - (endT - fv)) / fv, 0, 1), a = u * u * (3 - 2 * u);
+    if (a <= 0.001) return;
+    const cw = ctx.canvas.width, ch = ctx.canvas.height;
+    ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.filter = 'none'; ctx.globalAlpha = a;
+    if (opt.transparent) { ctx.globalCompositeOperation = 'destination-out'; ctx.fillStyle = '#000000'; }
+    else { ctx.globalCompositeOperation = 'source-over'; ctx.fillStyle = key === 'green' ? J.KEY_BG.green : '#000000'; }
+    ctx.fillRect(0, 0, cw, ch);
+    ctx.restore();
   }
 
   /* 合成用の背景: make the finished frame monochrome (white text + effects only) and put it on the key colour.
@@ -4412,6 +4593,176 @@ J.Renderer = Renderer;
 (() => {
 'use strict';
 
+/* Pure-DSP multiband + dynamic programming beat & energy analysis (no AI, no network).
+   Splits PCM into sub/kick (<170 Hz), mid/snare (170..1800 Hz) and hi-hat/transient (>1800 Hz),
+   estimates tempo via harmonic-comb autocorrelation, and tracks beat instants with Ellis (2007) DP. */
+J.trackBeatsFromPCM = (mono, sr, duration) => {
+  const len = mono.length, targetRate = 100, hop = Math.max(1, Math.round(sr / targetRate));
+  const rate = sr / hop, n = Math.floor(len / hop);
+  if (n < 16) {
+    return { bpm: 120, beats: J.beatGrid(120, 0, duration), energy: new Float32Array(Math.max(1, n)), energyRate: rate };
+  }
+  const energy = new Float32Array(n), eLow = new Float32Array(n), eMid = new Float32Array(n), eHigh = new Float32Array(n);
+  const aLow = 1 - Math.exp(-2 * Math.PI * 170 / sr);
+  const aHigh = Math.exp(-2 * Math.PI * 1800 / sr);
+  let lp = 0, hp = 0, prevX = 0;
+  for (let f = 0; f < n; f++) {
+    let sAll = 0, sL = 0, sM = 0, sH = 0;
+    const i0 = f * hop, i1 = Math.min(len, i0 + hop), cnt = Math.max(1, i1 - i0);
+    for (let i = i0; i < i1; i++) {
+      const x = mono[i];
+      sAll += x * x;
+      lp += aLow * (x - lp);
+      hp = aHigh * (hp + x - prevX);
+      prevX = x;
+      const mid = x - lp - hp;
+      sL += lp * lp; sM += mid * mid; sH += hp * hp;
+    }
+    energy[f] = Math.sqrt(sAll / cnt);
+    eLow[f] = Math.sqrt(sL / cnt);
+    eMid[f] = Math.sqrt(sM / cnt);
+    eHigh[f] = Math.sqrt(sH / cnt);
+  }
+  const pct = (arr, q) => {
+    const s = Array.from(arr).sort((a, b) => a - b);
+    return s[Math.min(s.length - 1, Math.floor(s.length * q))] || 0;
+  };
+  const bandNovelty = (band) => {
+    const lg = new Float32Array(n), nov = new Float32Array(n);
+    for (let f = 0; f < n; f++) lg[f] = Math.log(1e-5 + band[f]);
+    for (let f = 1; f < n; f++) {
+      const d1 = Math.max(0, lg[f] - lg[f - 1]);
+      let m = 0, k = 0;
+      for (let j = Math.max(0, f - 8); j < f; j++) { m += lg[j]; k++; }
+      const dLoc = Math.max(0, lg[f] - m / Math.max(1, k));
+      nov[f] = d1 + 0.45 * dLoc;
+    }
+    const sc = pct(nov, 0.95) || pct(nov, 0.99) || 1;
+    for (let f = 0; f < n; f++) nov[f] /= sc;
+    return nov;
+  };
+  const nL = bandNovelty(eLow), nM = bandNovelty(eMid), nH = bandNovelty(eHigh);
+  const raw = new Float32Array(n), onset = new Float32Array(n);
+  for (let f = 0; f < n; f++) raw[f] = 1.35 * nL[f] + 1.0 * nM[f] + 0.75 * nH[f];
+  for (let f = 0; f < n; f++) {
+    const a = f > 0 ? raw[f - 1] : raw[f], b = raw[f], c = f + 1 < n ? raw[f + 1] : raw[f];
+    onset[f] = 0.25 * a + 0.5 * b + 0.25 * c;
+  }
+  let oMax = 0;
+  for (let f = 0; f < n; f++) if (onset[f] > oMax) oMax = onset[f];
+  const osc = pct(onset, 0.95) || oMax || 1;
+  let oSum = 0;
+  for (let f = 0; f < n; f++) { onset[f] = Math.min(2.5, onset[f] / osc); oSum += onset[f]; }
+  const oMean = oSum / n;
+
+  // Tempo via harmonic-comb autocorrelation (68..185 BPM)
+  const acOn = new Float32Array(n);
+  for (let f = 0; f < n; f++) acOn[f] = Math.max(0, onset[f] - oMean * 0.5);
+  const minLag = Math.max(4, Math.round(rate * 60 / 185)), maxLag = Math.min(n - 2, Math.round(rate * 60 / 68));
+  const minAcf = Math.max(2, Math.floor(minLag / 2)), maxAcf = Math.min(n - 2, maxLag * 3 + 2);
+  const acf = new Float32Array(maxAcf + 1);
+  for (let lag = minAcf; lag <= maxAcf; lag++) {
+    let s = 0;
+    for (let f = lag; f < n; f++) s += acOn[f] * acOn[f - lag];
+    acf[lag] = s / Math.max(1, n - lag);
+  }
+  const atAcf = l => (l >= minAcf && l <= maxAcf ? acf[l] : 0);
+  const scores = new Float64Array(maxLag + 2);
+  let best = -1, bestLag = Math.round(rate * 0.5);
+  for (let lag = minLag; lag <= maxLag; lag++) {
+    const comb = atAcf(lag) + 0.5 * atAcf(lag * 2) + 0.25 * atAcf(lag * 3) + 0.18 * atAcf(Math.round(lag * 0.5));
+    const bpm0 = 60 * rate / lag;
+    const w = Math.exp(-0.5 * Math.pow(Math.log2(bpm0 / 124) / 0.65, 2));
+    const s = comb * w;
+    scores[lag] = s;
+    if (s > best) { best = s; bestLag = lag; }
+  }
+  let lagF = bestLag;
+  if (bestLag > minLag && bestLag < maxLag) {
+    const a = scores[bestLag - 1], b = scores[bestLag], c = scores[bestLag + 1];
+    const d = a - 2 * b + c;
+    if (d < -1e-12) lagF = bestLag + J.clamp(0.5 * (a - c) / d, -0.5, 0.5);
+  }
+  const period = lagF / rate;
+
+  // Fallback phase grid (used for silent/tonal signals or to extrapolate intro/outro)
+  let bestPh = 0, bestPS = -1;
+  for (let ph = 0; ph < lagF; ph += 0.5) {
+    let s = 0;
+    for (let t = ph; t < n; t += lagF) s += onset[Math.min(n - 1, Math.round(t))] || 0;
+    if (s > bestPS) { bestPS = s; bestPh = ph; }
+  }
+
+  let beats = [];
+  if (best <= 1e-6 || oSum < 1e-3) {
+    for (let t = bestPh / rate; t < duration; t += period) beats.push(+t.toFixed(4));
+  } else {
+    // Ellis (2007) Dynamic Programming beat tracking
+    const pMin = Math.max(8, Math.round(lagF * 0.58)), pMax = Math.max(pMin + 2, Math.round(lagF * 1.75));
+    const alpha = 32, pen = new Float32Array(pMax + 1);
+    for (let p = pMin; p <= pMax; p++) { const lg = Math.log(p / lagF); pen[p] = alpha * lg * lg; }
+    const dp = new Float64Array(n), back = new Int32Array(n).fill(-1);
+    for (let f = 0; f < n; f++) {
+      let bestPrev = 0, bestB = -1;
+      const hiP = Math.min(pMax, f);
+      for (let p = pMin; p <= hiP; p++) {
+        const cand = dp[f - p] - pen[p];
+        if (cand > bestPrev) { bestPrev = cand; bestB = f - p; }
+      }
+      dp[f] = onset[f] + bestPrev;
+      back[f] = bestB;
+    }
+    let lastAct = n - 1;
+    while (lastAct > 0 && onset[lastAct] < 0.08) lastAct--;
+    const search0 = Math.max(0, lastAct - Math.round(lagF * 1.2)), search1 = Math.min(n - 1, lastAct + Math.round(lagF * 0.4));
+    let endF = search1, bestEnd = -1;
+    for (let f = search0; f <= search1; f++) if (dp[f] > bestEnd) { bestEnd = dp[f]; endF = f; }
+    const frames = [];
+    for (let f = endF; f >= 0; f = back[f]) frames.push(f);
+    frames.reverse();
+    // Sub-frame peak refinement (±1 frame parabolic / centroid around local onset peak)
+    const times = frames.map(f => {
+      if (f > 0 && f + 1 < n) {
+        const a = onset[f - 1], b = onset[f], c = onset[f + 1];
+        if (b >= a && b >= c) {
+          const d = a - 2 * b + c;
+          if (d < -1e-9) return (f + J.clamp(0.5 * (a - c) / d, -0.45, 0.45)) / rate;
+        }
+      }
+      return f / rate;
+    });
+    if (times.length < 2) {
+      for (let t = bestPh / rate; t < duration; t += period) beats.push(+t.toFixed(4));
+    } else {
+      // Fill quiet intro, any multi-beat breakdown gaps, and outro so the beat grid is continuous
+      const pHead = J.clamp(times[1] - times[0], period * 0.8, period * 1.25);
+      const intro = [];
+      for (let t = times[0] - pHead; t >= -1e-4; t -= pHead) intro.push(Math.max(0, t));
+      intro.reverse();
+      const full = intro.slice();
+      for (let i = 0; i < times.length; i++) {
+        if (i > 0) {
+          const gap = times[i] - times[i - 1];
+          const steps = Math.round(gap / period);
+          if (steps >= 2 && gap > period * 1.65) {
+            for (let k = 1; k < steps; k++) full.push(times[i - 1] + gap * k / steps);
+          }
+        }
+        full.push(times[i]);
+      }
+      const pTail = J.clamp(times[times.length - 1] - times[times.length - 2], period * 0.8, period * 1.25);
+      for (let t = full[full.length - 1] + pTail; t < duration; t += pTail) full.push(t);
+      beats = full.filter((t, i) => t >= 0 && t < duration + 1e-4 && (i === 0 || t - full[i - 1] > 0.08)).map(t => +t.toFixed(4));
+    }
+  }
+
+  // Normalised energy (0..1, 95th percentile)
+  const p95 = pct(energy, 0.95) || 1;
+  const energyN = new Float32Array(n);
+  for (let f = 0; f < n; f++) energyN[f] = Math.min(1, energy[f] / p95);
+  return { bpm: Math.round(60 / period * 10) / 10, beats, energy: energyN, energyRate: rate };
+};
+
 J.analyzeAudio = async (file) => {
   const buf = await file.arrayBuffer();
   const AC = window.AudioContext || window.webkitAudioContext;
@@ -4421,69 +4772,23 @@ J.analyzeAudio = async (file) => {
   const sr = audioBuffer.sampleRate, len = audioBuffer.length, ch = audioBuffer.numberOfChannels;
   const mono = new Float32Array(len);
   for (let c = 0; c < ch; c++) { const d = audioBuffer.getChannelData(c); for (let i = 0; i < len; i++) mono[i] += d[i] / ch; }
-  const rate = 50, hop = Math.round(sr / rate), n = Math.floor(len / hop);
-  const energy = new Float32Array(n), flux = new Float32Array(n);
-  let prevHP = 0, prevX = 0;
-  for (let f = 0; f < n; f++) {
-    let e = 0, eh = 0;
-    for (let i = f * hop, end = Math.min(len, (f + 1) * hop); i < end; i++) {
-      const x = mono[i]; e += x * x;
-      const hp = 0.92 * (prevHP + x - prevX); prevHP = hp; prevX = x; eh += hp * hp;
-    }
-    energy[f] = Math.sqrt(e / hop);
-    flux[f] = Math.sqrt(eh / hop);
-  }
-  // onset strength: positive change of log high-passed energy vs local mean
-  const onset = new Float32Array(n);
-  for (let f = 1; f < n; f++) {
-    const cur = Math.log(1e-4 + flux[f]);
-    let m = 0, k = 0; for (let j = Math.max(0, f - 4); j < f; j++) { m += Math.log(1e-4 + flux[j]); k++; }
-    onset[f] = Math.max(0, cur - m / Math.max(1, k));
-  }
-  // tempo via autocorrelation (70..180 BPM)
-  const minLag = Math.round(rate * 60 / 180), maxLag = Math.round(rate * 60 / 70);
-  let best = 0, bestLag = Math.round(rate * 0.5);
-  const scores = [];
-  for (let lag = minLag; lag <= maxLag; lag++) {
-    let s = 0; for (let f = lag; f < n; f++) s += onset[f] * onset[f - lag];
-    const bpm = 60 * rate / lag;
-    const w = Math.exp(-0.5 * Math.pow(Math.log2(bpm / 125) / 0.7, 2));
-    s *= w; scores[lag] = s;
-    if (s > best) { best = s; bestLag = lag; }
-  }
-  let lagF = bestLag;
-  if (scores[bestLag - 1] != null && scores[bestLag + 1] != null) {
-    const a = scores[bestLag - 1], b = scores[bestLag], c = scores[bestLag + 1];
-    const d = (a - 2 * b + c); if (d !== 0) lagF = bestLag + 0.5 * (a - c) / d;
-  }
-  const period = lagF / rate;
-  // phase
-  let bestPh = 0, bestPS = -1;
-  for (let ph = 0; ph < lagF; ph += 0.5) {
-    let s = 0; for (let t = ph; t < n; t += lagF) s += onset[Math.round(t)] || 0;
-    if (s > bestPS) { bestPS = s; bestPh = ph; }
-  }
-  const beats = [];
-  for (let t = bestPh / rate; t < audioBuffer.duration; t += period) beats.push(+t.toFixed(4));
-  // normalised energy (0..1, 95th percentile)
-  const sorted = Array.from(energy).sort((a, b) => a - b);
-  const p95 = sorted[Math.floor(sorted.length * 0.95)] || 1;
-  const energyN = new Float32Array(n);
-  for (let f = 0; f < n; f++) energyN[f] = Math.min(1, energy[f] / p95);
+  const tracked = J.trackBeatsFromPCM(mono, sr, audioBuffer.duration);
   // waveform peaks for the timeline
   const bins = 1600, peaks = new Float32Array(bins), per = Math.max(1, Math.floor(len / bins));
   for (let b = 0; b < bins; b++) { let m = 0; for (let i = b * per, e = Math.min(len, (b + 1) * per); i < e; i += 4) { const v = Math.abs(mono[i]); if (v > m) m = v; } peaks[b] = m; }
   return {
     name: file.name, duration: audioBuffer.duration, sampleRate: sr, buffer: audioBuffer,
-    bpm: Math.round(60 / period * 10) / 10, beats, energy: energyN, energyRate: rate, peaks,
+    bpm: tracked.bpm, beats: tracked.beats, energy: tracked.energy, energyRate: tracked.energyRate, peaks,
   };
 };
 
 /* 16-bit PCM WAV of an AudioBuffer, cut / padded to `duration` seconds (the soundtrack next to an MP4 whose
    audio track some players cannot play, or when the browser has no audio encoder) */
-J.audioWav = (buffer, duration, offset = 0) => {
+J.audioWav = (buffer, duration, offset = 0, fadeOut = 0) => {
   const sr = buffer.sampleRate, chn = Math.min(2, buffer.numberOfChannels);
-  const n = Math.max(1, Math.round((duration > 0 ? duration : buffer.duration) * sr));
+  const dur = duration > 0 ? duration : buffer.duration;
+  const n = Math.max(1, Math.round(dur * sr));
+  const fadeSamples = fadeOut > 0 ? Math.min(n, Math.round(fadeOut * sr)) : 0;
   const bytes = n * chn * 2, ab = new ArrayBuffer(44 + bytes), v = new DataView(ab);
   const str = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
   str(0, 'RIFF'); v.setUint32(4, 36 + bytes, true); str(8, 'WAVE'); str(12, 'fmt ');
@@ -4491,9 +4796,12 @@ J.audioWav = (buffer, duration, offset = 0) => {
   v.setUint32(28, sr * chn * 2, true); v.setUint16(32, chn * 2, true); v.setUint16(34, 16, true); str(36, 'data'); v.setUint32(40, bytes, true);
   const ch = []; for (let c = 0; c < chn; c++) ch.push(buffer.getChannelData(c));
   const L = buffer.length, i0 = Math.max(0, Math.round(offset * sr)); let o = 44;
-  for (let i = 0; i < n; i++) for (let c = 0; c < chn; c++) {
-    const j = i + i0, x = j < L ? Math.max(-1, Math.min(1, ch[c][j])) : 0;
-    v.setInt16(o, x < 0 ? x * 0x8000 : x * 0x7fff, true); o += 2;
+  for (let i = 0; i < n; i++) {
+    const fg = fadeSamples > 0 && (n - 1 - i) < fadeSamples ? Math.max(0, (n - 1 - i) / fadeSamples) : 1;
+    for (let c = 0; c < chn; c++) {
+      const j = i + i0, x = (j < L ? Math.max(-1, Math.min(1, ch[c][j])) : 0) * fg;
+      v.setInt16(o, x < 0 ? x * 0x8000 : x * 0x7fff, true); o += 2;
+    }
   }
   return new Blob([ab], { type: 'audio/wav' });
 };
@@ -4625,11 +4933,19 @@ J.pickAudioCodec = async (sr, chn) => {
   return null;
 };
 
-async function resample(buffer, sr, duration, offset = 0) {
+async function resample(buffer, sr, duration, offset = 0, fadeOut = 0) {
   const chn = Math.min(2, buffer.numberOfChannels);
   const len = Math.ceil(duration * sr);
   const oc = new OfflineAudioContext(chn, len, sr);
-  const src = oc.createBufferSource(); src.buffer = buffer; src.connect(oc.destination); src.start(0, Math.max(0, offset));
+  const src = oc.createBufferSource(); src.buffer = buffer;
+  if (fadeOut > 0) {
+    const g = oc.createGain(), f0 = Math.max(0, duration - fadeOut);
+    g.gain.setValueAtTime(1, 0);
+    g.gain.setValueAtTime(1, f0);
+    g.gain.linearRampToValueAtTime(0, Math.max(f0 + 0.005, duration));
+    src.connect(g); g.connect(oc.destination);
+  } else src.connect(oc.destination);
+  src.start(0, Math.max(0, offset));
   return oc.startRendering();
 }
 /* part of the song to export: range = { t0, t1 } in seconds (選んだ行だけ), default the whole plan */
@@ -4641,11 +4957,21 @@ J.exportSpan = (plan, range) => {
 /* ---------- LRC (timed lyrics) ----------
    each line gets its start time (typed / tapped > LRC tag > estimate), the lyric row as written (/ * ! | and interlude rows kept).
    With a line range, only those lines, timed from the start of the exported video. */
+/* seconds → [mm:ss.xx], rounded as a whole first (59.997 is [01:00.00], never [00:60.00]) */
+J.lrcStamp = t => { const c = Math.round(Math.max(0, t) * 100), m = Math.floor(c / 6000); return `[${String(m).padStart(2, '0')}:${((c - m * 6000) / 100).toFixed(2).padStart(5, '0')}]`; };
+/* [offset:±ms] of an LRC file: + shows the lyrics earlier. Applied to the time tags once, when the file is loaded */
+J.applyLrcOffset = text => {
+  const RX = /^\s*\[offset:\s*([+-]?\d+)\s*\]\s*$/im, m = String(text).match(RX), d = m ? +m[1] / 1000 : 0;
+  if (!m) return String(text);
+  const rows = String(text).replace(RX, '').split('\n');
+  return rows.map(r => r.replace(/^\s*(?:\[\d+:\d+(?:[.:]\d+)?\])+/, tags => tags.trim().replace(/\[(\d+):(\d+(?:[.:]\d+)?)\]/g,
+    (_, mm, ss) => J.lrcStamp(+mm * 60 + parseFloat(ss.replace(':', '.')) - d)))).join('\n');
+};
 J.lrcText = (project, lines, range) => {
   const parsed = J.parseLyrics(project.lyrics);
   const tm = J.computeTiming(project, parsed, null);
   const rows = String(project.lyrics || '').replace(/\r/g, '').split('\n');
-  const stamp = t => { t = Math.max(0, t); const m = Math.floor(t / 60), s = t - m * 60; return `[${String(m).padStart(2, '0')}:${s.toFixed(2).padStart(5, '0')}]`; };
+  const stamp = J.lrcStamp;
   const clean = r => String(r || '').trim().replace(/^(\[\d+:\d+(?:[.:]\d+)?\])+/, '').trim();
   const out = [];
   const ti = project.title || parsed.meta.ti, ar = project.artist || parsed.meta.ar;
@@ -4667,7 +4993,7 @@ J.lrcText = (project, lines, range) => {
 J.isSubtitleText = text => /(?:^|\n)\s*(?:\d+:)?\d+:\d+[.,]\d+\s*-->\s*(?:\d+:)?\d+:\d+[.,]\d+/.test(String(text || ''));
 J.srtToLyrics = (text, gap = 1) => {
   const sec = s => { const m = s.match(/(?:(\d+):)?(\d+):(\d+)[.,](\d+)/); return m ? (+(m[1] || 0)) * 3600 + (+m[2]) * 60 + (+m[3]) + parseFloat('0.' + m[4]) : NaN; };
-  const stamp = t => { t = Math.max(0, t); const m = Math.floor(t / 60), s = t - m * 60; return `[${String(m).padStart(2, '0')}:${s.toFixed(2).padStart(5, '0')}]`; };
+  const stamp = J.lrcStamp;
   const TIME = /^\s*((?:\d+:)?\d+:\d+[.,]\d+)\s*-->\s*((?:\d+:)?\d+:\d+[.,]\d+)/;
   const cues = [];
   let cur = null;
@@ -4760,7 +5086,7 @@ async function encodeMP4({ plan, project, audio, onProgress, signal, range, file
       if (signal && signal.aborted) { closeEnc(); throw new Error('キャンセルしました'); }
       if (err) throw err;
       if (venc.state === 'closed') throw new Error('エンコーダーが停止しました');
-      R.frame(ctx, plan, span.t0 + i / fps, { scale });
+      R.frame(ctx, plan, span.t0 + i / fps, { scale, fadeEnd: span.t0 + span.dur });
       const vf = new VideoFrame(canvas, { timestamp: Math.round(i * 1e6 / fps), duration: Math.round(1e6 / fps) });
       try { venc.encode(vf, { keyFrame: i % (fps * 2) === 0 }); } finally { vf.close(); }
       let spins = 0;
@@ -4778,7 +5104,7 @@ async function encodeMP4({ plan, project, audio, onProgress, signal, range, file
   if (outFrames < total * 0.98) throw new Error(`動画のフレームが足りません（${outFrames}/${total}）`);
   if (ac) {
     onProgress && onProgress(0.99, '音声をエンコード中');
-    const rs = await resample(audio.buffer, ac.sr, span.dur, span.t0);
+    const rs = await resample(audio.buffer, ac.sr, span.dur, span.t0, (plan.fadeOut && plan.fadeOut.audio) || 0);
     const chn = rs.numberOfChannels;
     let aChunks = 0, aEnd = 0, aErr = null;
     const aenc = new AudioEncoder({ output: (chunk, meta) => { aChunks++; aEnd = Math.max(aEnd, chunk.timestamp + (chunk.duration || 0)); muxer.addAudioChunk(chunk, meta); }, error: e => { aErr = e; } });
@@ -4857,7 +5183,7 @@ J.exportPNGZip = async ({ plan, project, transparent, layers, onProgress, signal
     if (signal && signal.aborted) throw new Error('キャンセルしました');
     const name = `jizura_${String(i).padStart(5, '0')}.png`;
     for (const layer of layers ? ['back', 'front'] : [null]) {
-      R.frame(ctx, plan, span.t0 + i / fps, { scale, transparent: transparent || !!layers, layer });
+      R.frame(ctx, plan, span.t0 + i / fps, { scale, transparent: transparent || !!layers, layer, fadeEnd: span.t0 + span.dur });
       const blob = await new Promise(r => canvas.toBlob(r, 'image/png'));
       zip.add((layer ? layer + '/' : '') + name, new Uint8Array(await blob.arrayBuffer()));
     }
@@ -4905,6 +5231,7 @@ J.planForAE = (plan, project, range) => {
     const sh = o => { o.start -= t0; o.end -= t0; return o; };
     clean.cuts = clean.cuts.filter(c => c.end > t0 + eps && c.start < t1 - eps).map(c => { if (c.companion) sh(c.companion); return sh(c); });
     clean.events = (clean.events || []).filter(e => e.t >= t0 - 1 && e.t < t1).map(e => Object.assign(e, { t: e.t - t0 }));
+    if (Array.isArray(clean.beats)) clean.beats = clean.beats.filter(b => b >= t0 - 1 && b <= t1 + 1).map(b => b - t0);
     for (const l of clean.lines || []) { sh(l); if (l.visEnd != null) l.visEnd -= t0; }   // all lines stay (cut.line indexes them)
     clean.duration = sp.dur; clean.audioOffset = t0; clean.range = { t0, t1 };
   }
