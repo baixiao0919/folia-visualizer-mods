@@ -109,9 +109,6 @@ let badgeEl = null;
 let badgeParts = null;
 /** 当前这首歌的歌词行（宿主在歌词加载完成后广播一次），导出时用来跳过片头的制作信息。 */
 let cachedLyricLines = null;
-/** 采集整窗时浮卡会被一起录进成片，那时候撤掉；离线渲染不需要撤。 */
-let badgeMuted = false;
-
 const ensureBadge = () => {
   if (badgeEl) return badgeParts;
   badgeEl = document.createElement('div');
@@ -168,7 +165,7 @@ const PHASE_TEXT = {
 };
 
 const paintBadge = (next, text) => {
-  if (next !== 'busy' || badgeMuted) {
+  if (next !== 'busy') {
     if (badgeEl) { badgeEl.remove(); badgeEl = null; badgeParts = null; }
     return;
   }
@@ -191,12 +188,6 @@ const paintBadge = (next, text) => {
     ? `${Math.min(Number(exportProgress.frame) || 0, exportProgress.totalFrames)} / ${exportProgress.totalFrames} 帧`
     : '';
   parts.foot.textContent = frames ? `${label} · ${frames}` : label;
-};
-
-/** 整窗录制时把浮动进度条直接撤掉（它已经画在屏幕上了，会被录进成片）。 */
-const muteBadge = () => {
-  badgeMuted = true;
-  if (badgeEl) { badgeEl.remove(); badgeEl = null; }
 };
 
 /**
@@ -416,389 +407,19 @@ const fetchAudioBlob = async (folium) => {
   return { ok: true, blob, name: `${songTitle(folium)}.audio` };
 };
 
-/** 把音频分片交给主进程写临时文件；每片 512KB，避免一次性塞几十 MB JSON。 */
-const sendAudio = async (folium, blob) => {
+/** 把音频分片交给主进程写临时文件；每片 512KB，避免一次性塞几十 MB JSON。按 taskId 归到本次导出。 */
+const sendAudio = async (folium, blob, taskId) => {
   const bytes = new Uint8Array(await blob.arrayBuffer());
-  await folium.rpc.call('audio-start', {});
+  await folium.rpc.call('audio-start', { taskId });
   const CHUNK = 512 * 1024;
   for (let i = 0; i < bytes.length; i += CHUNK) {
     const part = bytes.subarray(i, Math.min(bytes.length, i + CHUNK));
     const data = await base64OfBlob(new Blob([part]));
-    await folium.rpc.call('audio-chunk', { data });
+    await folium.rpc.call('audio-chunk', { taskId, data });
   }
-  return await folium.rpc.call('audio-end', {});
+  return await folium.rpc.call('audio-end', { taskId });
 };
 
-/* ------------------------------------------------------------------ 实时录制
- *
- * 1.2.0 的主通道：宿主画布本身就画着整屏画面（视觉器 + 歌词都在这张 canvas 上），
- * 所以直接录 canvas 就是所见即所得，既不依赖宿主的 ffmpeg，也不需要离线逐帧渲染。
- *
- * 代价只有一条：录制是 1 倍速实时的，导出多久就要走多久；换来的是 100% 准的进度、
- * 不再要求装 ffmpeg、输出直接是 MP4。
- * ------------------------------------------------------------------------ */
-
-const LIVE_MIMES = [
-  'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
-  'video/mp4',
-  'video/webm;codecs=vp9,opus',
-  'video/webm',
-];
-
-const pickMime = () => {
-  if (typeof MediaRecorder === 'undefined') return '';
-  for (const type of LIVE_MIMES) {
-    try { if (MediaRecorder.isTypeSupported(type)) return type; } catch { /* 继续试下一个 */ }
-  }
-  return '';
-};
-
-/** 目标画布：按「填满裁切」把画面缩放进去 —— 不拉伸、不补边。 */
-const paintStage = (ctx2d, source, width, height) => {
-  const sw = Math.max(1, source.videoWidth || source.width || 1);
-  const sh = Math.max(1, source.videoHeight || source.height || 1);
-  const scale = Math.max(width / sw, height / sh);
-  const dw = sw * scale;
-  const dh = sh * scale;
-  ctx2d.drawImage(source, (width - dw) / 2, (height - dh) / 2, dw, dh);
-};
-
-/**
- * 抓窗口画面（1.2.3 起的主通道）。
- *
- * 播放页的视觉器画在 WebGL 画布里：preserveDrawingBuffer 是关的，`drawImage` / `toDataURL`
- * 拿到的是全黑，`canvas.captureStream()` 在这台机器上同样只出黑帧。所以改成让主进程给出
- * 窗口的采集源 id，这里用 desktop 采集拿整窗画面 —— 屏幕上是什么，录下来就是什么。
- */
-const acquireWindowCapture = async (folium) => {
-  try {
-    const info = await folium.rpc.call('capture-source', {});
-    if (!info?.ok) return null;
-    const md = navigator.mediaDevices;
-    if (!md) return null;
-    let stream = null;
-    if (typeof md.getDisplayMedia === 'function') {
-      stream = await md.getDisplayMedia({ video: { cursor: 'never' }, audio: false });
-    }
-    if (!stream || !stream.getVideoTracks().length) return null;
-    const video = document.createElement('video');
-    video.muted = true;
-    video.playsInline = true;
-    video.srcObject = stream;
-    await video.play().catch(() => {});
-    return { video, stream };
-  } catch {
-    return null;
-  } finally {
-    try { await folium.rpc.call('capture-release', {}); } catch { /* 忽略 */ }
-  }
-};
-
-/** 同一个 <audio> 只能建一次 MediaElementSource，缓存住，重复导出复用。 */
-const audioGraphs = new WeakMap();
-
-/**
- * 直接从正在播放的元素上取音频轨：
- * 不下载整首、和画面同一个播放时钟，导出不会再等几十兆的 Range。
- *
- * 注意：宿主自己已经把这个元素接进了它的 WebAudio 图（再 createMediaElementSource 会
- * 报 InvalidStateError），所以先走元素自带的 captureStream —— 它不抢图，实测能拿到真声音。
- */
-const acquireLiveAudio = async (audioEl, Ctx) => {
-  if (!audioEl) return null;
-  try {
-    if (typeof audioEl.captureStream === 'function') {
-      const stream = audioEl.captureStream();
-      const track = stream.getAudioTracks()[0];
-      if (track) {
-        return { track, release: () => { try { track.stop(); } catch { /* 忽略 */ } } };
-      }
-    }
-  } catch { /* 跨源或策略拒绝，下面再试 WebAudio */ }
-
-  if (typeof Ctx !== 'function') return null;
-  try {
-    let graph = audioGraphs.get(audioEl);
-    if (!graph) {
-      const ac = new Ctx();
-      const node = ac.createMediaElementSource(audioEl);
-      const dest = ac.createMediaStreamDestination();
-      node.connect(dest);
-      node.connect(ac.destination); // 用户还得听得见
-      graph = { ac, node, dest };
-      audioGraphs.set(audioEl, graph);
-    }
-    if (graph.ac.state === 'suspended') { try { await graph.ac.resume(); } catch { /* 忽略 */ } }
-    const track = graph.dest.stream.getAudioTracks()[0];
-    if (!track) return null;
-    return { track, release: () => {} };
-  } catch {
-    return null;
-  }
-};
-
-const startLiveExport = async (folium, quality, options = {}) => {
-  if (state.state === 'busy') return;
-  if (isKineticFamily(folium)) return;
-
-  if (typeof MediaRecorder === 'undefined') {
-    toast(folium, '这个版本不支持录制导出', 'error');
-    return;
-  }
-
-  const width = Math.round(Number(quality.width) || 1920);
-  const height = Math.round(Number(quality.height) || 1080);
-  const fps = Math.max(10, Math.min(60, Math.round(Number(quality.fps) || 30)));
-  const mime = pickMime();
-  if (!mime) {
-    toast(folium, '这个版本不支持录制导出', 'error');
-    return;
-  }
-
-  const begin = folium.playback.getState();
-  const duration = Number(begin.duration) || 0;
-  const originalPos = Number(begin.position) || 0;
-  const wasPlaying = begin.state === 'playing';
-  const pickedFrom = Number(options.fromSec);
-  const pickedTo = Number(options.toSec);
-  const startSec = Number.isFinite(pickedFrom)
-    ? Math.max(0, pickedFrom)
-    : (options.fromCurrent ? Math.max(0, originalPos) : 0);
-  const rawEnd = Number.isFinite(pickedTo) && pickedTo > startSec ? pickedTo : (duration || 0);
-  const endSec = duration > 0 ? Math.min(rawEnd || duration, duration) : rawEnd;
-  const total = Math.max(1, Math.round((endSec - startSec) * 100) / 100);
-
-  setState('busy', '');
-  exportProgress.percent = 0;
-  exportProgress.phase = 'prepare';
-
-  const song = songTitle(folium);
-  let audioCtx = null;
-  let decodedBuffer = null;
-  let releaseAudio = () => {};
-  let recorder = null;
-  let bufferSource = null;
-  let stream = null;
-  let done = false;
-  let aborted = '';
-  let rafId = 0;
-  let tickId = 0;
-  let originAt = 0;
-  let source = null;
-  let winCap = null;
-  let restoreChrome = () => {};
-
-  const stopTracks = () => {
-    try { stream?.getTracks?.().forEach((track) => track.stop()); } catch { /* 忽略 */ }
-    try { winCap?.stream?.getTracks?.().forEach((track) => track.stop()); } catch { /* 忽略 */ }
-  };
-
-  const paintLoop = (ctx2d) => {
-    if (done) return;
-    try { paintStage(ctx2d, source, width, height); } catch { /* 画布可能被宿主重建，跳过这帧 */ }
-    rafId = requestAnimationFrame(() => paintLoop(ctx2d));
-  };
-
-  const finish = async () => {
-    if (done) return;
-    done = true;
-    if (rafId) cancelAnimationFrame(rafId);
-    if (tickId) window.clearInterval(tickId);
-    try { bufferSource?.stop(); } catch { /* 已经结束 */ }
-    try { releaseAudio(); } catch { /* 忽略 */ }
-    stopTracks();
-    try { restoreChrome(); } catch { /* 忽略 */ }
-    restoreChrome = () => {};
-    badgeMuted = false;
-    try { folium.rpc.call('progress', { percent: -1 }); } catch { /* 忽略 */ }
-    try { await audioCtx?.close(); } catch { /* 忽略 */ }
-    // 把播放位置还给用户：导出把歌从头放了一遍，不能就这么停在结尾。
-    try { folium.playback.seek(originalPos); } catch { /* 忽略 */ }
-    if (!wasPlaying) { try { folium.playback.pause(); } catch { /* 忽略 */ } }
-  };
-
-  try {
-    setState('busy', '');
-    const audioEl = document.querySelector('audio');
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    let audioTrack = null;
-
-    const live = await acquireLiveAudio(audioEl, Ctx);
-    if (live?.track) {
-      audioTrack = live.track;
-      releaseAudio = live.release;
-    }
-    if (!audioTrack) {
-      // 兜底：老路，按 Range 把整首拉下来再解码（源站慢的时候要等一会儿）。
-      const fetched = await fetchAudioBlob(folium);
-      if (!fetched.ok) throw new Error('取不到音频');
-      audioCtx = new Ctx();
-      if (audioCtx.state === 'suspended') { try { await audioCtx.resume(); } catch { /* 忽略 */ } }
-      decodedBuffer = await audioCtx.decodeAudioData(await fetched.blob.arrayBuffer());
-      const audioDest = audioCtx.createMediaStreamDestination();
-      bufferSource = audioCtx.createBufferSource();
-      bufferSource.buffer = decodedBuffer;
-      bufferSource.connect(audioDest);
-      audioTrack = audioDest.stream.getAudioTracks()[0];
-    }
-
-    const stage = document.createElement('canvas');
-    stage.width = width;
-    stage.height = height;
-    const ctx2d = stage.getContext('2d', { alpha: false });
-    if (!ctx2d) throw new Error('画布不可用');
-    ctx2d.fillStyle = '#000000';
-    ctx2d.fillRect(0, 0, width, height);
-
-    // 先试整窗采集（所见即所得）；拿不到再退回宿主画布。
-    winCap = await acquireWindowCapture(folium);
-    source = winCap?.video || document.querySelector('canvas');
-    if (!source) throw new Error('当前页面没有可录的画面');
-    let outWidth = width;
-    let outHeight = height;
-    let outFps = fps;
-    if (winCap) { muteBadge(); restoreChrome = hidePlayBar(); }
-    else { badgeMuted = false; }
-    dbg('capture source', { window: Boolean(winCap), videoW: source.videoWidth || source.width, videoH: source.videoHeight || source.height });
-
-    let mixed;
-    if (winCap?.stream?.getVideoTracks?.().length) {
-      // 1.2.4：直接录窗口流。本机 canvas.captureStream() 只出黑帧，所以不做画布中转，
-      // 桌面采集的原生像素 + 音频轨直接进 MediaRecorder（分辨率＝窗口内容真实像素）。
-      const track = winCap.stream.getVideoTracks()[0];
-      const settings = typeof track.getSettings === 'function' ? track.getSettings() : {};
-      outWidth = Math.round(Number(settings.width) || width);
-      outHeight = Math.round(Number(settings.height) || height);
-      outFps = Math.round(Number(settings.frameRate) || fps);
-      const tracks = [track];
-      if (audioTrack) tracks.push(audioTrack);
-      mixed = new MediaStream(tracks);
-    } else {
-      await new Promise((resolve) => setTimeout(resolve, 220));
-      paintStage(ctx2d, source, width, height);
-      paintLoop(ctx2d);
-      stream = stage.captureStream(fps);
-      const tracks = [...stream.getVideoTracks()];
-      if (audioTrack) tracks.push(audioTrack);
-      mixed = new MediaStream(tracks);
-    }
-
-    dbg('audio ready', { track: Boolean(audioTrack), live: Boolean(live), outWidth, outHeight, outFps });
-    const pixelRate = outWidth * outHeight * Math.min(outFps, 60);
-    const bitrate = Math.round(Math.min(40e6, Math.max(6e6, pixelRate * 0.14)));
-    recorder = new MediaRecorder(mixed, { mimeType: mime, videoBitsPerSecond: bitrate, audioBitsPerSecond: 192000 });
-    const chunks = [];
-    recorder.ondataavailable = (event) => { if (event.data && event.data.size) chunks.push(event.data); };
-    const stopped = new Promise((resolve) => { recorder.onstop = () => resolve(); });
-
-    const saved = await folium.rpc.call('rec-start', {
-      title: song,
-      quality: winCap ? `${outWidth}x${outHeight}` : (quality.fileTag || quality.label),
-      ext: mime.includes('mp4') ? '.mp4' : '.webm',
-    });
-    if (!saved?.ok) throw new Error(saved?.error || 'rec-start');
-
-    folium.playback.seek(startSec);
-    await new Promise((resolve) => setTimeout(resolve, 120));
-
-    originAt = performance.now();
-    dbg('recording', { mime, bitrate, file: saved?.path, total, startSec });
-    recorder.start(1000);
-    if (bufferSource && decodedBuffer) {
-      const offset = Math.min(startSec, Math.max(0, decodedBuffer.duration - 0.05));
-      try { bufferSource.start(0, offset, total); } catch { /* 越界就静音录 */ }
-    }
-    folium.playback.play();
-    exportProgress.phase = 'record';
-
-    // 录制期一律不弹 toast：整窗采集会把提示一起录进成片，进度只看按钮百分比和任务栏。
-
-    await new Promise((resolve) => {
-      let lastReport = -10;
-      tickId = window.setInterval(() => {
-        const elapsed = (performance.now() - originAt) / 1000;
-        const percent = Math.max(0, Math.min(99, (elapsed / total) * 100));
-        exportProgress.percent = percent;
-        exportProgress.phase = 'record';
-        setState('busy', `${Math.round(percent)}%`);
-        if (Math.round(percent) - lastReport >= 2) {
-          lastReport = Math.round(percent);
-          folium.rpc.call('progress', { percent }).catch(() => {});
-        }
-        // 录制靠「播放位置」推进画面：用户中途暂停/拖进度会让音画错位，直接中止比交个坏片好。
-        try {
-          const now = folium.playback.getState();
-          const drift = Math.abs((Number(now.position) || 0) - (startSec + elapsed));
-          if (Number(now.duration) && Math.abs((Number(now.duration) || 0) - duration) > 1) {
-            aborted = '歌曲变了';
-          } else if (drift > 2.5) {
-            aborted = '播放位置被改动';
-          }
-        } catch { /* 读不到状态就只按时间收尾 */ }
-        if (aborted || elapsed >= total) {
-          window.clearInterval(tickId);
-          tickId = 0;
-          resolve();
-        }
-      }, 200);
-    });
-
-    dbg('stop requested', { aborted, elapsed: +((performance.now() - originAt) / 1000).toFixed(2) });
-    if (recorder.state !== 'inactive') recorder.stop();
-    await stopped;
-    dbg('stopped', { chunks: chunks.length });
-    stopTracks();
-    try { restoreChrome(); } catch { /* 忽略 */ }
-    restoreChrome = () => {};
-    if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
-
-    if (aborted) {
-      await folium.rpc.call('rec-abort', {}).catch(() => {});
-      throw new Error(aborted);
-    }
-
-    const blob = new Blob(chunks);
-    const bytes = new Uint8Array(await blob.arrayBuffer());
-    const CHUNK = 1024 * 1024;
-    for (let i = 0; i < bytes.length; i += CHUNK) {
-      const part = bytes.subarray(i, Math.min(bytes.length, i + CHUNK));
-      await folium.rpc.call('rec-chunk', { data: await base64OfBlob(new Blob([part])) });
-    }
-    dbg('chunks sent', { bytes: bytes.length });
-    const ended = await folium.rpc.call('rec-end', {});
-    dbg('end', ended);
-    if (!ended?.ok) throw new Error(ended?.error || 'rec-end');
-
-    exportProgress.percent = 100;
-    const name = String(ended.path || '').split(/[\\/]/).pop() || 'MV';
-    await finish();
-    setState('ok', '');
-    toast(folium, `MV 已导出：${name}`, 'success');
-    setTimeout(() => setState('idle'), 2400);
-  } catch (error) {
-    done = true;
-    if (rafId) cancelAnimationFrame(rafId);
-    if (tickId) window.clearInterval(tickId);
-    try { if (recorder && recorder.state !== 'inactive') recorder.stop(); } catch { /* 忽略 */ }
-    try { bufferSource?.stop(); } catch { /* 忽略 */ }
-    try { releaseAudio(); } catch { /* 忽略 */ }
-    stopTracks();
-    try { restoreChrome(); } catch { /* 忽略 */ }
-    restoreChrome = () => {};
-    try { await audioCtx?.close(); } catch { /* 忽略 */ }
-    try { await folium.rpc.call('rec-abort', {}); } catch { /* 忽略 */ }
-    try { folium.playback.seek(originalPos); } catch { /* 忽略 */ }
-    try { folium.playback.pause(); } catch { /* 忽略 */ }
-    setState('fail', '');
-    toast(folium, `导出失败：${String(error?.message || error)}`, 'error');
-    setTimeout(() => setState('idle'), 2400);
-  }
-};
-
-/**
- * 离线通道（1.1.x 的老路）：宿主逐帧渲染无声视频，再用本机 ffmpeg 合音。
- * 只有在设置里手动选「离线渲染」时才走这里，缺 ffmpeg 会直接说清楚。
- */
 /**
  * 歌开头那几行「作词：」「作曲：」「编曲：」是制作信息，不是歌词。
  * 宿主把它们摊在前奏里当普通歌词行渲染，播放界面上看不见，导出却会画进片头。
@@ -912,6 +533,8 @@ const startOfflineExport = async (folium, quality, options = {}) => {
       clearTaskbar();
       try { restoreChrome(); } catch { /* 忽略 */ }
     });
+  /** 本次导出的音频任务 id：超时、取消、停用都只影响自己这一份。 */
+  const audioTaskId = `exp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   const audioSrc = (() => {
     try {
       const el = document.querySelector('audio');
@@ -922,15 +545,21 @@ const startOfflineExport = async (folium, quality, options = {}) => {
     // 先让主进程直接把音频流抓成文件：一次 RPC 就够，省掉渲染层那一串分片上传。
     if (audioSrc) {
       try {
-        const direct = await folium.rpc.call('audio-fetch', { url: audioSrc });
-        if (direct?.ok && direct.path) return { ok: true, path: direct.path, bytes: direct.bytes || 0 };
+        const direct = await folium.rpc.call('audio-fetch', {
+          url: audioSrc,
+          taskId: audioTaskId,
+          deadlineMs: 240000,
+        });
+        if (direct?.ok && direct.path) {
+          return { ok: true, path: direct.path, bytes: direct.bytes || 0, taskId: audioTaskId };
+        }
       } catch { /* 抓不到再退回老路 */ }
     }
     try {
       const audio = await fetchAudioBlob(folium);
       if (!audio.ok) return audio;
-      const saved = await sendAudio(folium, audio.blob);
-      return { ok: true, path: saved?.path || '', bytes: saved?.bytes || 0 };
+      const saved = await sendAudio(folium, audio.blob, audioTaskId);
+      return { ok: true, path: saved?.path || '', bytes: saved?.bytes || 0, taskId: audioTaskId };
     } catch (error) {
       return { ok: false, reason: String(error?.message || error) };
     }
@@ -943,9 +572,11 @@ const startOfflineExport = async (folium, quality, options = {}) => {
     video = await exportPromise.catch((error) => ({ ok: false, error: String(error?.message || error) }));
     audio = await audioWait;
     if (audio?.reason === 'audio-timeout') {
-      try { await folium.rpc.call('audio-abort', {}); } catch { /* 忽略 */ }
+      // 只中断本次任务：主进程会掐掉这条请求并删掉它自己那份临时文件。
+      try { await folium.rpc.call('audio-abort', { taskId: audioTaskId }); } catch { /* 忽略 */ }
     }
   } catch (error) {
+    try { await folium.rpc.call('audio-abort', { taskId: audioTaskId }); } catch { /* 忽略 */ }
     setState('fail', '');
     toast(folium, `导出失败：${String(error?.message || error)}`, 'error');
     setTimeout(() => setState('idle'), 2200);
@@ -953,6 +584,7 @@ const startOfflineExport = async (folium, quality, options = {}) => {
   }
 
   if (!video?.ok || !video.outputPath) {
+    try { await folium.rpc.call('audio-abort', { taskId: audioTaskId }); } catch { /* 忽略 */ }
     setState('fail', '');
     const reason = video?.error || 'export-failed';
     toast(folium, reason === 'export-already-running' ? '已经有一个导出在跑，等它结束再试' : `导出失败：${reason}`, 'error');
@@ -968,6 +600,7 @@ const startOfflineExport = async (folium, quality, options = {}) => {
     try {
       const muxed = await folium.rpc.call('mux', {
         // 画面是从 exportStartSec 开始渲的，音频也必须从同一个位置切，否则音画错位。
+        taskId: audioTaskId,
         startSec: exportStartSec,
         durationSec: Number(video.durationSec) || 0,
         title: song,
@@ -984,8 +617,11 @@ const startOfflineExport = async (folium, quality, options = {}) => {
       }
     } catch (error) {
       toast(folium, `音频合成没成功，已保留无声版：${String(error?.message || error)}`, 'error');
+    } finally {
+      try { await folium.rpc.call('audio-abort', { taskId: audioTaskId }); } catch { /* 忽略 */ }
     }
   } else {
+    try { await folium.rpc.call('audio-abort', { taskId: audioTaskId }); } catch { /* 忽略 */ }
     toast(folium, '当前歌曲取不到音频，导出的 MV 没有声音', 'error');
   }
 
