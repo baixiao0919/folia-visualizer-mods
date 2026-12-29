@@ -136,13 +136,81 @@ module.exports = function activate(api) {
     /** 当前正在写的文件；同一时间只允许一个导出（和播放条按钮一致）。 */
     let sink = null;
 
+    /**
+     * 只在目标目录独占建临时文件（wx）。
+     * 任何情况下都不直接以 w 打开目标：那个路径上可能躺着用户的原作品，
+     * 一打开就被截断，取消或失败时更是连原带新一起没。
+     */
+    const tempBeside = async (target) => {
+        const dir = path.dirname(target);
+        const base = path.basename(target);
+        let lastError = null;
+        for (let i = 0; i < 50; i += 1) {
+            const stamp = `${Date.now().toString(36)}-${i}`;
+            const candidate = path.join(dir, `.${base}.${process.pid}-${stamp}.part`);
+            try {
+                const handle = await fsp.open(candidate, 'wx');
+                return { handle, temp: candidate };
+            } catch (error) {
+                lastError = error;
+                if (error && error.code === 'EEXIST') continue;
+                throw error;
+            }
+        }
+        throw lastError || new Error('temp-name-collision');
+    };
+
+    /** 分片写必须写干净：单次 handle.write 可能只吃下一部分字节。 */
+    const writeAll = async (handle, buf) => {
+        let offset = 0;
+        while (offset < buf.length) {
+            const { bytesWritten } = await handle.write(buf, offset, buf.length - offset, null);
+            if (!bytesWritten) throw new Error('write-stalled');
+            offset += bytesWritten;
+        }
+    };
+
+    /**
+     * 写完关好之后才把临时文件提交到已确认的目标。
+     * 绝不 rename 覆盖已存在的文件：Windows 上那条路在目标被占用时会先把原文件删掉再报错。
+     * 所以目标已存在时先把原作品挪到旁边的备份名（纯移动，内容不动），再放成品上去。
+     */
+    const commitTemp = async (temp, target) => {
+        if (!await exists(target)) {
+            await fsp.rename(temp, target);
+            return;
+        }
+        const backup = path.join(
+            path.dirname(target),
+            `.${path.basename(target)}.${Date.now().toString(36)}.bak`,
+        );
+        await fsp.rename(target, backup); // 挪不动就抛：原文件还在原位，一个字节没变
+        try {
+            await fsp.rename(temp, target);
+        } catch (error) {
+            try {
+                await fsp.rename(backup, target);
+                log('warn', '提交失败，已把原作品放回原位');
+            } catch {
+                log('error', `提交失败且原作品没能放回，内容仍在 ${backup}`);
+            }
+            throw error;
+        }
+        try {
+            await fsp.unlink(backup);
+        } catch {
+            log('warn', `原作品备份没删掉：${backup}`);
+        }
+    };
+
+    /** remove=true 只清本次的临时文件，目标路径一律不碰。 */
     const closeSink = async (remove) => {
         const current = sink;
         sink = null;
         if (!current) return null;
         try { await current.handle.close(); } catch { /* 已经关了 */ }
-        if (remove) {
-            try { await fsp.unlink(current.path); } catch { /* 没写成就没有文件 */ }
+        if (remove && current.temp) {
+            try { await fsp.unlink(current.temp); } catch { /* 没写成就没有文件 */ }
         }
         return current;
     };
@@ -174,22 +242,24 @@ module.exports = function activate(api) {
         if (!target) target = await askForTarget(path.basename(name), ext);
         if (!target) return { ok: false, error: 'cancelled' };
 
+        let opened = null;
         try {
-            const handle = await fsp.open(target, 'w');
-            sink = {
-                id: String((payload && payload.id) || ''),
-                path: target,
-                handle,
-                bytes: 0,
-                name: path.basename(target),
-            };
-            pending = null;
-            log('info', `导出开始：${target}`);
-            return { ok: true, path: target, name: sink.name };
+            opened = await tempBeside(target);
         } catch (error) {
-            log('warn', '导出打不开文件', error);
+            log('warn', '导出建不了临时文件', error);
             return { ok: false, error: String((error && error.message) || error) };
         }
+        sink = {
+            id: String((payload && payload.id) || ''),
+            path: target,
+            temp: opened.temp,
+            handle: opened.handle,
+            bytes: 0,
+            name: path.basename(target),
+        };
+        pending = null;
+        log('info', `导出开始：${target}（先写临时 ${path.basename(opened.temp)}）`);
+        return { ok: true, path: target, name: sink.name };
     });
 
     api.rpc.handle('export-write', async (payload) => {
@@ -198,7 +268,7 @@ module.exports = function activate(api) {
         if (!b64) return { ok: true };
         try {
             const buf = Buffer.from(b64, 'base64');
-            await sink.handle.write(buf);
+            await writeAll(sink.handle, buf);
             sink.bytes += buf.length;
             return { ok: true, bytes: sink.bytes };
         } catch (error) {
@@ -213,7 +283,14 @@ module.exports = function activate(api) {
         const current = await closeSink(false);
         if (!current) return { ok: false, error: 'no-sink' };
         let size = current.bytes;
-        try { size = (await fsp.stat(current.path)).size; } catch { /* 用累加的字节数 */ }
+        try { size = (await fsp.stat(current.temp)).size; } catch { /* 用累加的字节数 */ }
+        try {
+            await commitTemp(current.temp, current.path);
+        } catch (error) {
+            log('warn', '导出提交失败，原文件原样保留', error);
+            try { await fsp.unlink(current.temp); } catch { /* 清掉本次临时文件 */ }
+            return { ok: false, error: String((error && error.message) || error) };
+        }
         lastSaved = { path: current.path, size, at: Date.now() };
         lastDir = path.dirname(current.path);
         await rememberDir(lastDir);
@@ -226,7 +303,7 @@ module.exports = function activate(api) {
             return { ok: false, error: 'no-sink' };
         }
         const current = await closeSink(true);
-        log('info', current ? `导出取消，已丢弃 ${current.path}` : '导出取消');
+        log('info', current ? `导出取消，只丢弃临时文件 ${path.basename(current.temp)}` : '导出取消');
         return { ok: true };
     });
 
