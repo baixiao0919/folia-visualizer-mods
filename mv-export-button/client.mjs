@@ -210,19 +210,19 @@ const hidePlayBar = () => {
       style = document.createElement('style');
       style.id = CHROME_STYLE_ID;
       style.textContent = [
-        'html[data-mv-recording="1"] [class*="backdrop-blur-xl"][class*="shadow-2xl"][class*="overflow-hidden"]{visibility:hidden !important}',
-        'html[data-mv-recording="1"] [class*="left-1/2"][class*="z-60"]{visibility:hidden !important}',
-        'html[data-mv-recording="1"] .dock-companion{visibility:hidden !important;opacity:0 !important}',
-        'html[data-mv-recording="1"] [class*="pointer-events-none fixed w-max"]{visibility:hidden !important}',
-        'html[data-mv-recording="1"] [data-folium-slot="progress.trailing"]{visibility:hidden !important}',
-        'html[data-mv-recording="1"] .rtp-chip-btn{visibility:hidden !important}',
-        'html[data-mv-recording="1"] .rtp-chips{visibility:hidden !important}',
-        'html[data-mv-recording="1"] .status-toast{visibility:hidden !important;opacity:0 !important}',
-        'html[data-mv-recording="1"] [class*="status-toast"]{visibility:hidden !important;opacity:0 !important}',
+        'html[data-mv-exporting="1"] [class*="backdrop-blur-xl"][class*="shadow-2xl"][class*="overflow-hidden"]{visibility:hidden !important}',
+        'html[data-mv-exporting="1"] [class*="left-1/2"][class*="z-60"]{visibility:hidden !important}',
+        'html[data-mv-exporting="1"] .dock-companion{visibility:hidden !important;opacity:0 !important}',
+        'html[data-mv-exporting="1"] [class*="pointer-events-none fixed w-max"]{visibility:hidden !important}',
+        'html[data-mv-exporting="1"] [data-folium-slot="progress.trailing"]{visibility:hidden !important}',
+        'html[data-mv-exporting="1"] .rtp-chip-btn{visibility:hidden !important}',
+        'html[data-mv-exporting="1"] .rtp-chips{visibility:hidden !important}',
+        'html[data-mv-exporting="1"] .status-toast{visibility:hidden !important;opacity:0 !important}',
+        'html[data-mv-exporting="1"] [class*="status-toast"]{visibility:hidden !important;opacity:0 !important}',
       ].join('\n');
       document.head.appendChild(style);
     }
-    document.documentElement.dataset.mvRecording = '1';
+    document.documentElement.dataset.mvExporting = '1';
 
     const injected = new Set();
     const guardShadows = () => {
@@ -244,7 +244,7 @@ const hidePlayBar = () => {
 
     return () => {
       try { clearInterval(timer); } catch { /* 忽略 */ }
-      try { delete document.documentElement.dataset.mvRecording; } catch { /* 忽略 */ }
+      try { delete document.documentElement.dataset.mvExporting; } catch { /* 忽略 */ }
       try { style.remove(); } catch { /* 忽略 */ }
       for (const root of injected) {
         try { const sheet = root.getElementById ? root.getElementById(SHADOW_STYLE_ID) : null; if (sheet) sheet.remove(); } catch { /* 忽略 */ }
