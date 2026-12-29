@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/kinetic-1.2.1-e05d44?labelColor=555555" height="22" alt="kinetic 1.2.1">
+  <img src="https://img.shields.io/badge/kinetic-1.2.2-e05d44?labelColor=555555" height="22" alt="kinetic 1.2.2">
   <img src="https://img.shields.io/badge/prompt-1.0.12-e05d44?labelColor=555555" height="22" alt="prompt 1.0.12">
   <img src="https://img.shields.io/badge/kugou--mv--cinema-1.2.6-e05d44?labelColor=555555" height="22" alt="kugou-mv-cinema 1.2.6">
   <img src="https://img.shields.io/badge/mv--export--button-1.1.0-e05d44?labelColor=555555" height="22" alt="mv-export-button 1.1.0">
@@ -39,7 +39,7 @@
   </tr>
 </table>
 
-文字PV 与提示词都不需要账号。文字PV 的编辑台整页内置在模组里，提示词的 Pixi 运行时打在 `stage/stage.js` 里；歌词、主题四色与字体由 Folia 推入。唯一的网络请求是向 `cdn.jsdmirror.cn` 取 Folia 同款衬线字体（Noto Serif SC）垫底。字体上两者走两条路：文字PV 1.1.0 起不再自带字体系统，直接跟随 Folia 的主题字体；提示词仍可在样式设置里自己选一份本机字体文件。MV 下载同样不需要账号，导出只在本机完成。
+文字PV 与提示词都不需要账号。文字PV 的编辑台整页内置在模组里，提示词的 Pixi 运行时打在 `stage/stage.js` 里；歌词、主题四色与字体由 Folia 推入。唯一的网络请求是向 `cdn.jsdmirror.cn` 取 Folia 同款衷线字体（Noto Serif SC）垫底。字体上两者走两条路：文字PV 1.1.0 起不再自带字体系统，直接跟随 Folia 的主题字体；提示词仍可在样式设置里自己选一份本机字体文件。MV 下载同样不需要账号，导出只在本机完成。
 
 MV 影院按「换源」在各平台之间切换：酷狗、网易云、QQ 音乐走各自的公开网页端，B站走公开接口，并在本机起一个只放行 `*.bilivideo.com` 的小代理补 Referer。QQ / B站高清需要登录，登录只在模组自己开的窗口里扫码，凭证只落本机模组数据、不上传、不记日志；B站的赞 / 币 / 收藏 / 发弹幕只在你亲手点按钮时发生。不下载、不自动评论。
 
@@ -87,11 +87,11 @@ MV 影院按「换源」在各平台之间切换：酷狗、网易云、QQ 音�
 
 ## 歌词字体
 
-**文字PV（1.1.0 起）**：模组不再带自己的字体系统——不选文件、不读宿主存储、不调安卓壳的原生接口。歌词字体一律跟随 Folia 的主题字体：在「设置 → 外观 / 主题」里换字体，播放页的文字跟着换。主题是衬线时用内置的 `Folia Noto Serif SC`，其余用主题给的具体族名；本机缺字时回落 `system-ui / Noto Sans CJK SC`。这是按模组市场维护者与 Folia Lite 作者的意见改的：字体归宿主管，模组只负责渲染。
+**文字PV（1.1.0 起）**：模组不再带自己的字体系统——不选文件、不读宿主存储、不调安卓壳的原生接口。歌词字体一律跟随 Folia 的主题字体：在「设置 → 外观 / 主题」里换字体，播放页的文字跟着换。主题是衷线时用内置的 `Folia Noto Serif SC`，其余用主题给的具体族名；本机缺字时回落 `system-ui / Noto Sans CJK SC`。这是按模组市场维护者与 Folia Lite 作者的意见改的：字体归宿主管，模组只负责渲染。
 
 **提示词**：样式设置面板里有「歌词字体」，可以选一份本机字体文件（`.ttf` / `.otf` / `.woff2`，上限 24 MB），模组把它存进自己的 `folium.storage`（键 `lyrics_font_file`，只记授权句柄、文件名与大小），下次进播放页自动还原。不选就跟随主题字体。两个模组都不去读 Folia 的私有歌词库（宿主那套「上传字体」在它自己的 IndexedDB 里，模组拿不到，也不该拿）。
 
-衬线的兜底仍是 Folia 主程序同款 `Folia Noto Serif SC`，需要联网时从 `cdn.jsdmirror.cn` 取；提示词里选了字体文件就以选中的为准，不再请求它。MV 影院不涉及歌词字体。
+衷线的兜底仍是 Folia 主程序同款 `Folia Noto Serif SC`，需要联网时从 `cdn.jsdmirror.cn` 取；提示词里选了字体文件就以选中的为准，不再请求它。MV 影院不涉及歌词字体。
 
 ## 目录
 
@@ -113,7 +113,7 @@ assets/                hero-3mods.jpg 头图、badges/ 徽章
 
 ## 免责声明
 
-这几个模组是个人自用的第三方插件，不是 Folia 官方产物，与上游作者无从属关系；按 MIT「按原样提供」，使用与安装风险自负。仓库里不含账号、密钥或内网信息：MV 影院的登录凭证只写进宿主凭证库 `api.secrets`，不进仓库也不进模组的明文数据文件。除了向 CDN 拉取 Folia 同款衬线字体（与主程序同一来源）之外，MV 影院只向所选平台的公开网页端发歌名与歌手以搜索 MV，不发起其他网络请求。MV 下载只做桌面端，不打包 ffmpeg，导出只写入系统标准用户文件夹。
+这几个模组是个人自用的第三方插件，不是 Folia 官方产物，与上游作者无从属关系；按 MIT「按原样提供」，使用与安装风险自负。仓库里不含账号、密钥或内网信息：MV 影院的登录凭证只写进宿主凭证库 `api.secrets`，不进仓库也不进模组的明文数据文件。除了向 CDN 拉取 Folia 同款衷线字体（与主程序同一来源）之外，MV 影院只向所选平台的公开网页端发歌名与歌手以搜索 MV，不发起其他网络请求。MV 下载只做桌面端，不打包 ffmpeg，导出只写入系统标准用户文件夹。
 
 
 
