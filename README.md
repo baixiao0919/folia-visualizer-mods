@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/hero-3mods.jpg" alt="Folia 模组：文字PV / 提示词 / MV 影院 / MV 下载，四个独立模组" width="100%">
+  <img src="assets/hero-3mods.jpg" alt="Folia 模组：文字PV / 提示词 / MV 影院 / MV 下载 / 导出瘦身，五个独立模组" width="100%">
 </p>
 
 <p align="center">
@@ -7,12 +7,13 @@
   <img src="https://img.shields.io/badge/prompt-1.0.12-e05d44?labelColor=555555" height="22" alt="prompt 1.0.12">
   <img src="https://img.shields.io/badge/kugou--mv--cinema-1.2.6-e05d44?labelColor=555555" height="22" alt="kugou-mv-cinema 1.2.6">
   <img src="https://img.shields.io/badge/mv--export--button-1.1.0-e05d44?labelColor=555555" height="22" alt="mv-export-button 1.1.0">
+  <img src="https://img.shields.io/badge/export--shrink-1.0.0-e05d44?labelColor=555555" height="22" alt="export-shrink 1.0.0">
   <img src="assets/badges/folia.png" height="22" alt="Folia >= 0.8.0">
   <img src="assets/badges/folium.png" height="22" alt="Folium 1.10">
   <img src="assets/badges/license.png" height="22" alt="MIT">
 </p>
 
-四个模组。文字PV 把 JIZURA 的整页编辑台搬进 Folia，播放页点一下就换一版画面；提示词把逐词打字、残影飞出、镜头推近做成一张极简的歌词卡片；MV 影院在进度条右侧加一枚按钮，点开就是这首歌的全窗 MV；MV 下载在播放条底部胶囊里放一枚通用导出键，任意歌词动画都能按当前画面导 MP4。各自独立安装、独立启用、独立卸载。
+五个模组。文字PV 把 JIZURA 的整页编辑台搬进 Folia，播放页点一下就换一版画面；提示词把逐词打字、残影飞出、镜头推近做成一张极简的歌词卡片；MV 影院在进度条右侧加一枚按钮，点开就是这首歌的全窗 MV；MV 下载在播放条底部胶囊里放一枚通用导出键，任意歌词动画都能按当前画面导 MP4。各自独立安装、独立启用、独立卸载。导出瘦身盯住妙控窗的导出目录，录完落稳就自动压体积，画面不糊。
 
 源码同时提交到 [folium-compound](https://github.com/chthollyphile/folium-compound) 审查收录。
 
@@ -36,6 +37,10 @@
   <tr>
     <td><b>MV 下载</b><br><code>mv-export-button</code></td>
     <td>播放条底部胶囊里一枚通用下载键：任意歌词动画都能按当前画面导 MP4。七种比例：16:9、9:16 竖屏、4:3、3:4 竖屏、1:1、4:5 竖屏、21:9；1080P / 1440P / 4K × 30 / 60，受宿主导出上限 3840×2160 限制，9:16 最高 1080P，3:4 / 4:5 / 21:9 最高 1440P，不可用档位置灰。可按歌词句截取，范围默认当前句、也可选整首（整首第一次点会二次确认，长歌在宿主里逐帧截取会很慢）；导出期间按钮转圈并禁用，进度由 Folia 自己的导出状态显示。设置里只保留 ffmpeg 路径与默认比例；成品固定写入 Folia 默认的 Folia Exports 目录，不写任意路径。文字PV 激活时自动隐藏、让出位置。只做桌面端，本机 ffmpeg 合音。</td>
+  </tr>
+  <tr>
+    <td><b>导出瘦身</b><br><code>export-shrink</code></td>
+    <td>妙控窗「导出视频」录完、文件落稳后自动压一遍体积：只减体积，画面不变糊。实测落盘后 3.5 秒开始压，右下角浮卡显示百分比、进度条、已用与剩余时间，压完变绿弹一句结果。默认 libx264 CRF 18 重编画面、音频原样 copy，编完一次解码同时算 SSIM 与 PSNR，低于 0.98 或 45 dB 整份作废、原片分毫不动（1440p30 录制片 63.2 MB → 37.3 MB，省 41%，SSIM 0.9917 / PSNR 48.5 dB）；另有无损重封装，只换容器。新导出永远排在历史片前面。桌面端。</td>
   </tr>
 </table>
 
@@ -67,11 +72,16 @@ MV 影院按「换源」在各平台之间切换：酷狗、网易云、QQ 音�
   <sub><b>MV 下载</b> · <code>mv-export-button</code><br>播放条底部胶囊里的下载键与导出浮窗</sub>
 </p>
 
+<p align="center">
+  <a href="export-shrink"><img src="export-shrink/preview.jpg" width="720" alt="导出瘦身"></a><br>
+  <sub><b>导出瘦身</b> · <code>export-shrink</code><br>妙控窗导出完成后自动压缩，右下角浮卡显示进度</sub>
+</p>
+
 预览都是 Folia 实机运行截图（1280×720），就是各目录下的 `preview.jpg`。
 
 ## 安装
 
-仓库不发 Release，版本用 tag 标记（`visualizer-kinetic-v*` / `visualizer-prompt-v*` / `kugou-mv-cinema-v*` / `mv-export-button-v*`，具体号看上方徽章），代码以 `main` 为准。
+仓库不发 Release，版本用 tag 标记（`visualizer-kinetic-v*` / `visualizer-prompt-v*` / `kugou-mv-cinema-v*` / `mv-export-button-v*` / `export-shrink-v*`，具体号看上方徽章），代码以 `main` 为准。
 
 1. 拿包：市场收录通过后，在 Folia「设置 → 模组 → 市场」里直接装；收录前用页面右上「Code → Download ZIP」取整仓。
 2. 装进去：把 `mod.json` 所在的整个目录复制到 `%APPDATA%\Folia\mods\`，或把打包好的 zip 直接拖进「设置 → 模组」面板。
@@ -100,6 +110,7 @@ visualizer-kinetic/    文字PV：client.mjs 接入宿主，editorPage* 是整�
 visualizer-prompt/     提示词：client.mjs 注册样式，stage/ 是预构建的 Pixi 运行时
 kugou-mv-cinema/       MV 影院：client.mjs 是全屏层，index.cjs 走主进程取四家片源与 B站弹幕 / 互动
 mv-export-button/      MV 下载：client.mjs 是播放条按钮与浮窗，index.cjs 走主进程取音频、调 ffmpeg 合 MP4
+export-shrink/         导出瘦身：client.mjs 是右下角浮卡与进度，index.cjs 盯导出目录、调 ffmpeg 压缩并校验 SSIM / PSNR
 assets/                hero-3mods.jpg 头图、badges/ 徽章
 ```
 
