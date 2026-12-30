@@ -336,13 +336,9 @@ module.exports = function activate(api) {
           task.bytes += buf.length;
         }
       } else {
-        const buf = Buffer.from(await res.arrayBuffer());
-        if (buf.length > AUDIO_MAX_BYTES) {
-          await dropTask(key, true);
-          return { ok: false, error: 'audio-too-large' };
-        }
-        await writePart(task, buf);
-        task.bytes += buf.length;
+        // 拿不到可读流就不给第二条路：整段 arrayBuffer 会绕过读取上限，直接把内存吃穿。
+        await dropTask(key, true);
+        return { ok: false, error: 'audio-stream-unavailable' };
       }
 
       if (task.controller.signal.aborted) throw new Error('aborted');

@@ -6,9 +6,6 @@
 /** 同时只保留一个浮窗实例，避免播放条收起又展开后叠出第二个。 */
 let openPopover = null;
 
-/** 整首歌的音频只缓存在模组自己这里；停用模组时释放，不挂到 window 上。 */
-let audioCache = { src: '', blob: null };
-
 /** 1.2.0 起只出 16:9：竖屏等比例导出走不通（会拉伸），保留画面比例选择没有意义。 */
 const RATIOS = [
   { id: '16:9', label: '16:9', hint: '', enHint: '', ratio: 16 / 9, portrait: false },
@@ -319,107 +316,6 @@ const sanitizeName = (name) => String(name || 'MV')
   .trim()
   .slice(0, 80) || 'MV';
 
-const base64OfBlob = (blob) => new Promise((resolve, reject) => {
-  const reader = new FileReader();
-  reader.onload = () => {
-    const text = String(reader.result || '');
-    resolve(text.slice(text.indexOf(',') + 1));
-  };
-  reader.onerror = () => reject(reader.error || new Error('read-audio-failed'));
-  reader.readAsDataURL(blob);
-});
-
-/** 不让取音频/上传分片把按钮永远卡在转圈；超时就按无声版继续。 */
-const waitWithTimeout = (promise, ms, fallback) => new Promise((resolve) => {
-  const timer = setTimeout(() => resolve(fallback), ms);
-  promise.then(
-    (value) => { clearTimeout(timer); resolve(value); },
-    (error) => { clearTimeout(timer); resolve({ ok: false, reason: String(error?.message || error) }); },
-  );
-});
-
-/*
- * 音频来源就是播放页的 <audio>。folia-mod:// 支持 Range，分 6 路并行取；
- * 远端流不支持 Range 时退回整段 fetch，避免只拿到两个字节。
- */
-const fetchAudioBlob = async (folium) => {
-  let src = '';
-  try {
-    const el = document.querySelector('audio');
-    src = el ? (el.currentSrc || el.src || '') : '';
-  } catch { src = ''; }
-  if (!src) return { ok: false, reason: 'no-audio' };
-  if (!/^(folia-mod|file|blob|https?):/i.test(src)) return { ok: false, reason: 'bad-audio-url' };
-
-  const cache = audioCache;
-  if (cache.src === src && cache.blob) {
-    return { ok: true, blob: cache.blob, name: `${songTitle(folium)}.audio` };
-  }
-
-  const grab = async (range) => {
-    const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), 20000);
-    try {
-      return await fetch(src, { headers: { Range: range }, cache: 'no-store', signal: ctl.signal });
-    } finally {
-      clearTimeout(timer);
-    }
-  };
-
-  let blob = null;
-  try {
-    const probe = await grab('bytes=0-1');
-    const total = Number((probe.headers.get('content-range') || '').split('/')[1] || 0);
-    if (!total) {
-      const ctl = new AbortController();
-      const timer = setTimeout(() => ctl.abort(), 45000);
-      try {
-        const full = await fetch(src, { cache: 'no-store', signal: ctl.signal });
-        if (!full.ok) throw new Error(`audio ${full.status}`);
-        blob = await full.blob();
-      } finally {
-        clearTimeout(timer);
-      }
-    } else {
-      const chunk = 2 * 1024 * 1024;
-      const starts = [];
-      for (let s = 0; s < total; s += chunk) starts.push(s);
-      const out = new Uint8Array(total);
-      let next = 0;
-      const worker = async () => {
-        while (next < starts.length) {
-          const s = starts[next++];
-          const e = Math.min(total, s + chunk) - 1;
-          const res = await grab(`bytes=${s}-${e}`);
-          if (!res.ok && res.status !== 206) throw new Error(`audio range ${res.status}`);
-          out.set(new Uint8Array(await res.arrayBuffer()), s);
-        }
-      };
-      await Promise.all(Array.from({ length: Math.min(6, starts.length) }, worker));
-      blob = new Blob([out]);
-    }
-  } catch (error) {
-    return { ok: false, reason: String(error?.message || error) };
-  }
-
-  cache.src = src;
-  cache.blob = blob;
-  return { ok: true, blob, name: `${songTitle(folium)}.audio` };
-};
-
-/** 把音频分片交给主进程写临时文件；每片 512KB，避免一次性塞几十 MB JSON。按 taskId 归到本次导出。 */
-const sendAudio = async (folium, blob, taskId) => {
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  await folium.rpc.call('audio-start', { taskId });
-  const CHUNK = 512 * 1024;
-  for (let i = 0; i < bytes.length; i += CHUNK) {
-    const part = bytes.subarray(i, Math.min(bytes.length, i + CHUNK));
-    const data = await base64OfBlob(new Blob([part]));
-    await folium.rpc.call('audio-chunk', { taskId, data });
-  }
-  return await folium.rpc.call('audio-end', { taskId });
-};
-
 /**
  * 歌开头那几行「作词：」「作曲：」「编曲：」是制作信息，不是歌词。
  * 宿主把它们摊在前奏里当普通歌词行渲染，播放界面上看不见，导出却会画进片头。
@@ -541,25 +437,23 @@ const startOfflineExport = async (folium, quality, options = {}) => {
       return el ? (el.currentSrc || el.src || '') : '';
     } catch { return ''; }
   })();
+  /**
+   * 音频只有主进程这一条通道：主进程按任务隔离、流式限量写临时文件，超时/取消/停用都在那边中断。
+   * 主进程明确报错就当场结束这一路，不在渲染层另找一条下载路径——那样会绕过读取上限，
+   * 也会在取消之后继续传输。
+   */
   const audioPromise = (async () => {
-    // 先让主进程直接把音频流抓成文件：一次 RPC 就够，省掉渲染层那一串分片上传。
-    if (audioSrc) {
-      try {
-        const direct = await folium.rpc.call('audio-fetch', {
-          url: audioSrc,
-          taskId: audioTaskId,
-          deadlineMs: 240000,
-        });
-        if (direct?.ok && direct.path) {
-          return { ok: true, path: direct.path, bytes: direct.bytes || 0, taskId: audioTaskId };
-        }
-      } catch { /* 抓不到再退回老路 */ }
-    }
+    if (!audioSrc) return { ok: false, reason: 'no-audio' };
     try {
-      const audio = await fetchAudioBlob(folium);
-      if (!audio.ok) return audio;
-      const saved = await sendAudio(folium, audio.blob, audioTaskId);
-      return { ok: true, path: saved?.path || '', bytes: saved?.bytes || 0, taskId: audioTaskId };
+      const direct = await folium.rpc.call('audio-fetch', {
+        url: audioSrc,
+        taskId: audioTaskId,
+        deadlineMs: 240000,
+      });
+      if (direct?.ok && direct.path) {
+        return { ok: true, path: direct.path, bytes: direct.bytes || 0, taskId: audioTaskId };
+      }
+      return { ok: false, reason: String(direct?.error || 'audio-fetch-failed') };
     } catch (error) {
       return { ok: false, reason: String(error?.message || error) };
     }
@@ -567,12 +461,11 @@ const startOfflineExport = async (folium, quality, options = {}) => {
 
   let video = null;
   let audio = null;
-  const audioWait = waitWithTimeout(audioPromise, 240000, { ok: false, reason: 'audio-timeout' });
   try {
     video = await exportPromise.catch((error) => ({ ok: false, error: String(error?.message || error) }));
-    audio = await audioWait;
-    if (audio?.reason === 'audio-timeout') {
-      // 只中断本次任务：主进程会掐掉这条请求并删掉它自己那份临时文件。
+    audio = await audioPromise;
+    // 抓音频失败/被掐断时只收自己这份：主进程那边已经清过临时文件，这里再补一次是幂等的。
+    if (!audio?.ok) {
       try { await folium.rpc.call('audio-abort', { taskId: audioTaskId }); } catch { /* 忽略 */ }
     }
   } catch (error) {
@@ -1444,7 +1337,6 @@ const activate = (folium) => {
   }
 
   return () => {
-    audioCache = { src: '', blob: null };
     try { handle?.unregister?.(); } catch { /* 宿主收尾也会清 */ }
     try { settingsHandle?.unregister?.(); } catch { /* 忽略 */ }
   };
