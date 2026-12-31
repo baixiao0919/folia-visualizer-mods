@@ -7,7 +7,7 @@
   <img src="https://img.shields.io/badge/prompt-1.0.12-e05d44?labelColor=555555" height="22" alt="prompt 1.0.12">
   <img src="https://img.shields.io/badge/kugou--mv--cinema-1.2.6-e05d44?labelColor=555555" height="22" alt="kugou-mv-cinema 1.2.6">
   <img src="https://img.shields.io/badge/mv--export--button-1.1.0-e05d44?labelColor=555555" height="22" alt="mv-export-button 1.1.0">
-  <img src="https://img.shields.io/badge/export--shrink-1.0.0-e05d44?labelColor=555555" height="22" alt="export-shrink 1.0.0">
+  <img src="https://img.shields.io/badge/export--shrink-1.1.0-e05d44?labelColor=555555" height="22" alt="export-shrink 1.1.0">
   <img src="assets/badges/folia.png" height="22" alt="Folia >= 0.8.0">
   <img src="assets/badges/folium.png" height="22" alt="Folium 1.10">
   <img src="assets/badges/license.png" height="22" alt="MIT">
