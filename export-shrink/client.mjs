@@ -118,6 +118,7 @@ export default function activate(folium) {
       extraDirs: String(values.extraDirs || ''),
       ffmpegPath: cleanPath(values.ffmpegPath),
       replaceOriginal: values.replaceOriginal === true,
+      watchVideosRoot: values.watchVideosRoot !== false,
     };
   };
 
@@ -141,6 +142,26 @@ export default function activate(folium) {
           description: {
             'zh-CN': '关掉后只保留手动扫描，不再自动处理新文件。',
             en: 'Turn off to keep only manual scanning.',
+          },
+          defaultValue: true,
+        },
+        {
+          key: 'scanExistingOnce',
+          type: 'boolean',
+          label: { 'zh-CN': '扫描现有视频（一次性）', en: 'Scan existing videos (one-off)' },
+          description: {
+            'zh-CN': '默认只处理 Folia 运行期间新出现的导出文件，目录里原有的片子一律不动。要把已存在的片子也压一遍，打开这个开关——扫完会自动关回去。',
+            en: 'By default only files that show up while Folia is running are processed. Turn this on to also scan files already sitting in the folders; it flips back off after the pass.',
+          },
+          defaultValue: false,
+        },
+        {
+          key: 'watchVideosRoot',
+          type: 'boolean',
+          label: { 'zh-CN': '盯「视频」根目录', en: 'Watch the Videos folder' },
+          description: {
+            'zh-CN': '妙控窗「导出视频」默认存到系统「视频」目录，所以要盯它。关掉后只盯「视频\\Folia Exports」、文字PV 导出目录和下面自己填的目录。',
+            en: 'Remote Window exports land in Videos by default. Turn off to leave only Videos\\Folia Exports, the 文字PV export folder and the folders you list below.',
           },
           defaultValue: true,
         },
@@ -208,8 +229,8 @@ export default function activate(folium) {
           type: 'text',
           label: { 'zh-CN': '另外盯的目录（每行一个）', en: 'Extra folders (one per line)' },
           description: {
-            'zh-CN': '默认盯「视频\\Folia Exports」、「视频」根目录和文字PV 记下的导出目录——妙控窗的「导出视频」默认就存到「视频」。存到别处时把目录贴这里。',
-            en: 'By default it watches Videos\\Folia Exports, the Videos folder and the folder 文字PV remembers. Paste others here.',
+            'zh-CN': '默认盯「视频\\Folia Exports」、「视频」根目录和文字PV 记下的导出目录——妙控窗的「导出视频」默认就存到「视频」。存到别处时把目录贴这里；贴进来的目录同样只处理新出现的文件。',
+            en: 'By default it watches Videos\\Folia Exports, the Videos folder and the folder 文字PV remembers. Paste other export folders here; they follow the same new-files-only rule.',
           },
           defaultValue: '',
         },
@@ -240,8 +261,31 @@ export default function activate(folium) {
     console.warn('[export-shrink] 注册设置项失败', error);
   }
 
+  // 「扫描现有视频」是个一次性开关：打开就跑一遍历史，跑完自己关回去，避免每轮设置变化都重扫。
+  let scanningExisting = false;
+  const maybeScanExisting = async () => {
+    if (scanningExisting) return;
+    const values = settingsHandle?.settings?.get?.() || {};
+    if (values.scanExistingOnce !== true) return;
+    scanningExisting = true;
+    toast('导出瘦身：开始扫描目录里已有的视频…', 'info');
+    try {
+      const res = await folium.rpc.call('scan-existing', {});
+      const count = Array.isArray(res?.watching) ? res.watching.length : 0;
+      toast(count ? `导出瘦身：已扫过 ${count} 个目录里的现有视频` : '导出瘦身：没有可处理的目录', 'info');
+    } catch (error) {
+      toast(`导出瘦身：扫描现有视频失败（${String(error?.message || error)}）`, 'error');
+    } finally {
+      scanningExisting = false;
+      try { settingsHandle?.settings?.set?.({ scanExistingOnce: false }); } catch { /* 宿主不给写就下次再说 */ }
+    }
+  };
+
   try {
-    offSettings = settingsHandle?.settings?.subscribe?.(() => { void pushConfig(); }) || null;
+    offSettings = settingsHandle?.settings?.subscribe?.(() => {
+      void pushConfig();
+      void maybeScanExisting();
+    }) || null;
   } catch { /* 旧宿主没有 subscribe，靠启动时那一次 */ }
 
   try {
@@ -291,7 +335,7 @@ export default function activate(folium) {
           title: '瘦身完成',
           pct: 100,
           name,
-          meta: `${fmtMb(payload.before)} → ${fmtMb(payload.after)}，省 ${saved}%${ssim}${psnr}`,
+          meta: `${fmtMb(payload.before)} → ${fmtMb(payload.after)}，省 ${saved}%${ssim}${psnr}${payload.replaced ? ' · 原片已移入「原片」' : ''}`,
           tone: 'success',
         });
         settleCard(6000);
@@ -316,6 +360,19 @@ export default function activate(folium) {
         setCard({ title: '找不到 ffmpeg', pct: 0, name, meta: '去设置里填 ffmpeg 路径', tone: 'error' });
         settleCard(8000);
         toast('导出瘦身：找不到 ffmpeg，去设置里填路径', 'error');
+        return;
+      }
+      if (error === 'quality-unavailable') {
+        setCard({ title: '画质校验没量到，已作废', pct: 100, name, meta: 'SSIM / PSNR 缺项 · 原片没动', tone: 'warn' });
+        settleCard(8000);
+        toast(`${name} 的 SSIM / PSNR 没量全，结果已作废，原片没动`, 'warning');
+        return;
+      }
+      if (error === 'commit-failed') {
+        const where = payload.restoredTo ? `原片已放回 ${payload.restoredTo}` : '原片仍在原处';
+        setCard({ title: '瘦身结果没能落地', pct: 100, name, meta: `${String(payload.detail || '')} · ${where}`, tone: 'error' });
+        settleCard(9000);
+        toast(`${name} 的瘦身结果没能保存：${String(payload.detail || '')}；${where}`, 'error');
         return;
       }
       if (payload.hint === 'container-incompatible') {

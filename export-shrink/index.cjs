@@ -1,9 +1,12 @@
 // mods/export-shrink/index.cjs
 // 主进程：盯着导出目录，新片子落稳后自动用 ffmpeg 瘦身。
 // 两种口径：
-//   lossless —— 只重新封 container（-c copy），视频/音频码流一个字节都不动；
-//   visual   —— libx264 CRF 重编视频、音频原样 copy，编完用 SSIM 跟原片比对，
-//               低于阈值就整份丢掉，绝不拿有损结果替换原片。
+//   lossless —— 只重新封容器（-c copy），视频/音频码流一个字节都不动；
+//   visual   —— libx264 CRF 重编视频、音频原样 copy，编完用 SSIM + PSNR 双指标跟原片比对，
+//               两项都得有效且都过线，否则整份作废，绝不拿有损结果替换原片。
+//
+// 处理范围：默认只处理「运行期间新出现的文件」；目录里原本就有的历史片子必须用户手动点一次
+// 「扫描现有视频」才会动。临时文件按任务独占命名，提交一律不覆盖，失败会把原片放回原位并如实报错。
 
 'use strict';
 
@@ -28,6 +31,7 @@ const defaults = {
   extraDirs: '',
   ffmpegPath: '',
   replaceOriginal: false,
+  watchVideosRoot: true,
 };
 
 const exists = async (p) => {
@@ -63,13 +67,41 @@ const hasMoov = async (file) => {
   }
 };
 
-const uniquePath = async (dir, base, ext) => {  let candidate = path.join(dir, `${base}${ext}`);
-  let i = 1;
-  while (await exists(candidate)) {
-    candidate = path.join(dir, `${base} (${i})${ext}`);
-    i += 1;
+/* ---------------- 不覆盖写入 ---------------- */
+
+/**
+ * 把 from 提交到 dir 下的 base+ext，绝不覆盖已有文件：
+ * 先尝试硬链接（同目录、同盘，原子且遇同名直接 EEXIST），
+ * 宿主的盘不支持硬链接时退到 COPYFILE_EXCL（独占创建，同样不会覆盖）。
+ * 同名被占了就往后挑 `base (1)`、`base (2)`…… 最多 200 次。
+ */
+const commitUnique = async (from, dir, base, ext) => {
+  for (let i = 0; i < 200; i += 1) {
+    const target = path.join(dir, i === 0 ? `${base}${ext}` : `${base} (${i})${ext}`);
+    let linked = false;
+    try {
+      await fsp.link(from, target);
+      linked = true;
+    } catch (error) {
+      if (error?.code === 'EEXIST') continue;
+      if (error?.code === 'EPERM' || error?.code === 'ENOSYS' || error?.code === 'EXDEV' || error?.code === 'EACCES') {
+        try {
+          await fsp.copyFile(from, target, fs.constants.COPYFILE_EXCL);
+          linked = true;
+        } catch (copyError) {
+          if (copyError?.code === 'EEXIST') continue;
+          throw copyError;
+        }
+      } else {
+        throw error;
+      }
+    }
+    if (linked) {
+      try { await fsp.unlink(from); } catch { /* 源留一份也不影响结果 */ }
+      return target;
+    }
   }
-  return candidate;
+  throw new Error('commit-conflict');
 };
 
 /* ---------------- ffmpeg 定位 ---------------- */
@@ -195,6 +227,11 @@ module.exports = (api) => {
   let scanning = false;
   let busy = false;
   const watching = new Map(); // fullPath -> { size, firstSeen }
+  const known = new Set(); // 上一轮扫到过的文件（用来判定哪些是新出现的）
+  const arrivals = new Set(); // 运行期间新出现的文件（自动处理的唯一来源）
+  let bootstrapped = false;
+  // 用户手动点「扫描现有视频」时放行一段时间：落稳要两轮轮询，只放行一轮会把刚认下的文件丢掉。
+  let existingUntil = 0;
   let done = new Set();
   let doneLoaded = false;
 
@@ -215,9 +252,10 @@ module.exports = (api) => {
     } catch { /* 日志写不了也不影响主流程 */ }
   };
 
+  // 通知失败只记一笔，绝不能因为推送异常把主流程带崩。
   const push = (name, payload) => {
     try { api.rpc.send(name, payload); } catch (error) {
-      log('warn', 'push failed', name, error && error.message);
+      say('warn', 'push failed', name, error && error.message);
     }
   };
 
@@ -251,30 +289,31 @@ module.exports = (api) => {
       if (await isDir(value)) list.push(value);
     };
     try { await add(path.join(api.paths.videos, 'Folia Exports')); } catch { /* 忽略 */ }
-    // 妙控窗的「导出视频」走系统保存框，默认落在「视频」根目录
-    try { await add(api.paths.videos); } catch { /* 忽略 */ }
+    // 妙控窗的「导出视频」走系统保存框，默认落在「视频」根目录；不想被它管到的可以在设置里关掉
+    if (config.watchVideosRoot) { try { await add(api.paths.videos); } catch { /* 忽略 */ } }
     await add(await kineticExportDir());
     for (const line of String(config.extraDirs || '').split(/[\r\n;]+/)) await add(line);
     return list;
   };
 
   // 同一份片子 + 同一套参数才算「处理过」；文件被重写过（mtime 变了）就重新来一次。
-  const keyOf = (file, stat) => `${file}|${stat?.size ?? 0}|${Math.round(stat?.mtimeMs ?? 0)}|${config.mode}|${config.crf}|${config.ssimMin}`;
+  const keyOf = (file, stat) => `${file}|${stat?.size ?? 0}|${Math.round(stat?.mtimeMs ?? 0)}|${config.mode}|${config.crf}|${config.ssimMin}|${config.psnrMin}`;
+
+  // 本模组自己产出的临时文件：`xxx 瘦身.esx-<token>.partial.mp4`
+  const OWN_TEMP = / 瘦身\.esx-[a-z0-9-]+\.partial\.mp4$/i;
+  const SHRUNK_NAME = (base) => new RegExp(`^${String(base).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} 瘦身( \\(\\d+\\))?\\.mp4$`);
 
   /* ---- 无损重封装 ---- */
-  const remux = async (hit, src, out, onProgress) => {
-    const result = await run(hit.path, [
-      '-y', '-hide_banner', '-loglevel', 'error', '-stats',
-      '-i', src,
-      '-map', '0',
-      '-c', 'copy',
-      '-movflags', '+faststart',
-      out,
-    ], onProgress);
-    return result;
-  };
+  const remux = (hit, src, out, onProgress) => run(hit.path, [
+    '-y', '-hide_banner', '-loglevel', 'error', '-stats',
+    '-i', src,
+    '-map', '0',
+    '-c', 'copy',
+    '-movflags', '+faststart',
+    out,
+  ], onProgress);
 
-  /* ---- 视感无损重编 + SSIM 校验 ---- */
+  /* ---- 视感无损重编 ---- */
   const reencode = async (hit, src, out, onProgress) => {
     const enc = encoderArgs(hit, Math.max(12, Math.min(26, Number(config.crf) || 18)));
     if (!enc) return { code: -1, stderr: 'no-h264-encoder' };
@@ -289,8 +328,7 @@ module.exports = (api) => {
     ], onProgress);
   };
 
-  // 一次解码同时算 SSIM 与 PSNR：SSIM 对高码率源偏悲观（录制源尤其明显），
-  // PSNR 才是「肉眼透明」那条线，两个都过才算数。
+  // 一次解码同时算 SSIM 与 PSNR：两把尺子都得量出来，任一没量到就当作校验失败。
   const measureQuality = async (hit, src, candidate) => {
     let ssim = null;
     let psnr = null;
@@ -316,6 +354,69 @@ module.exports = (api) => {
     return { ssim, psnr };
   };
 
+  /* ---- 成品落地：默认并存，开了替换才把原片挪进「原片」，全程不覆盖 ---- */
+  const finish = async (src, temp, before, after, quality, mode) => {
+    const dir = path.dirname(src);
+    const ext = path.extname(src);
+    const base = path.basename(src, ext);
+    const ssim = quality?.ssim ?? null;
+    const psnr = quality?.psnr ?? null;
+    let output = null;
+    let original = null;
+
+    if (config.replaceOriginal) {
+      const vault = path.join(dir, '原片');
+      let backup = null;
+      try {
+        await fsp.mkdir(vault, { recursive: true });
+        backup = await commitUnique(src, vault, `${base}${ext}`, '');
+      } catch (error) {
+        // 原片挪不动就退回并存，绝不硬写覆盖
+        say('warn', 'move original into 原片 failed, keep both', src, error);
+        backup = null;
+      }
+      if (backup) {
+        try {
+          output = await commitUnique(temp, dir, base, '.mp4');
+          original = backup;
+        } catch (error) {
+          // 提交失败：把原片原样搬回去，再如实报错
+          let restored = null;
+          try { restored = await commitUnique(backup, dir, `${base}${ext}`, ''); }
+          catch (restoreError) { say('error', 'restore original failed', backup, restoreError); }
+          say('error', 'commit failed', src, error);
+          push('result', {
+            ok: false, file: src, mode, before, after, error: 'commit-failed',
+            detail: String(error?.message || error), restoredTo: restored || backup,
+          });
+          return false;
+        }
+      }
+    }
+
+    if (!output) {
+      try {
+        output = await commitUnique(temp, dir, `${base} 瘦身`, '.mp4');
+      } catch (error) {
+        say('error', 'commit failed', src, error);
+        push('result', {
+          ok: false, file: src, mode, before, after, error: 'commit-failed',
+          detail: String(error?.message || error),
+        });
+        return false;
+      }
+    }
+
+    say('info', 'done', src, mode, before, after, 'ssim=', ssim, 'psnr=', psnr, 'out=', output);
+    push('result', {
+      ok: true, file: src, output, mode, before, after,
+      savedPct: before > 0 ? Math.round((1 - after / before) * 1000) / 10 : 0,
+      savedMb: mb(before - after), ssim, psnr,
+      replaced: Boolean(original), original: original || null,
+    });
+    return true;
+  };
+
   /* ---- 单个文件处理 ---- */
   const handleFile = async (src) => {
     const ext = path.extname(src).toLowerCase();
@@ -329,141 +430,114 @@ module.exports = (api) => {
       return;
     }
 
-    // 先写半成品名，整份弄完再改名；中途被打断不会留下一个看着像成品的假文件。
-    const out = path.join(dir, `${base} 瘦身.partial.mp4`);
-
     // 之前已经瘦过一次的片子（同名带「瘦身」）不重复压，免得越压越糊。
-    // 但旧版被掐断时可能留下一个没有 moov 的「瘦身」壳子：那种文件打不开，
-    // 留着它会让本片被误判成 already-shrunk，所以先验一遍，坏的清掉再重做。
+    // 只看不删：别的文件是不是成品由改名那一刻的独占写入保证，这里绝不动手上没有的文件。
     try {
-      const siblings = await fsp.readdir(dir);
-      const pattern = new RegExp(`^${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} 瘦身( \\(\\d+\\))?\\.mp4$`);
-      let skip = false;
-      for (const name of siblings.filter((n) => pattern.test(n))) {
+      for (const name of await fsp.readdir(dir)) {
+        if (!SHRUNK_NAME(base).test(name)) continue;
         const candidate = path.join(dir, name);
         let size = 0;
         try { size = (await fsp.stat(candidate)).size; } catch { continue; }
-        if (size > 4096 && await hasMoov(candidate)) { skip = true; break; }
-        try {
-          await fsp.unlink(candidate);
-          say('warn', 'removed broken shrink output', candidate, size);
-        } catch { /* 删不掉就跳过，但不当作已压过 */ }
-      }
-      if (skip) {
-        say('info', 'already shrunk, skip', src);
-        push('result', { ok: false, file: src, mode: config.mode, before, error: 'already-shrunk' });
-        return;
+        if (size > 4096 && await hasMoov(candidate)) {
+          say('info', 'already shrunk, skip', src);
+          push('result', { ok: false, file: src, mode: config.mode, before, error: 'already-shrunk' });
+          return;
+        }
       }
     } catch { /* 读不到目录就照常往下走 */ }
-    const totalSec = await probeDuration(hit.path, src);
-    push('result', { ok: null, file: src, phase: 'start', mode: config.mode, before, totalSec });
-    say('info', 'handling', src, config.mode, before, 'ffmpeg=', hit.path);
 
-    if (config.mode === 'lossless') {
-      const remuxStarted = Date.now();
-      const result = await remux(hit, src, out, (line) => {
-        const done = stampOf(line);
-        if (done === null || !totalSec) return;
-        const pct = Math.min(99, Math.max(1, Math.round((done / totalSec) * 100)));
-        push('result', { ok: null, file: src, phase: 'encode', pct, before, totalSec, elapsedMs: Date.now() - remuxStarted });
+    // 任务独占的临时文件：名字带本次进程+时间戳，绝不会撞上别人的半成品。
+    const token = `${process.pid.toString(36)}${Date.now().toString(36)}`;
+    let temp = '';
+    for (let i = 0; i < 50; i += 1) {
+      const candidate = path.join(dir, `${base} 瘦身.esx-${token}${i ? `-${i}` : ''}.partial.mp4`);
+      if (!(await exists(candidate))) { temp = candidate; break; }
+    }
+    if (!temp) {
+      push('result', { ok: false, file: src, error: 'temp-conflict' });
+      return;
+    }
+    let committed = false;
+
+    try {
+      const totalSec = await probeDuration(hit.path, src);
+      push('result', { ok: null, file: src, phase: 'start', mode: config.mode, before, totalSec });
+      say('info', 'handling', src, config.mode, before, 'ffmpeg=', hit.path, 'temp=', temp);
+
+      if (config.mode === 'lossless') {
+        const remuxStarted = Date.now();
+        const result = await remux(hit, src, temp, (line) => {
+          const doneSec = stampOf(line);
+          if (doneSec === null || !totalSec) return;
+          const pct = Math.min(99, Math.max(1, Math.round((doneSec / totalSec) * 100)));
+          push('result', { ok: null, file: src, phase: 'encode', pct, before, totalSec, elapsedMs: Date.now() - remuxStarted });
+        });
+        if (result.code !== 0 || !(await exists(temp)) || !(await hasMoov(temp))) {
+          say('warn', 'remux failed', src, result.stderr.slice(-600));
+          push('result', {
+            ok: false, file: src, mode: 'lossless', before, error: 'remux-failed',
+            // webm / vp9 之类装不进 mp4：这时只有重编一条路
+            hint: ext === '.mp4' || ext === '.mov' || ext === '.m4v' ? null : 'container-incompatible',
+          });
+          return;
+        }
+        const after = (await fsp.stat(temp)).size;
+        if (after >= before * 0.999) {
+          push('result', { ok: false, file: src, mode: 'lossless', before, after: before, error: 'already-tight' });
+          return;
+        }
+        committed = await finish(src, temp, before, after, null, 'lossless');
+        return;
+      }
+
+      // visual
+      const encStarted = Date.now();
+      let lastPct = -1;
+      const enc = await reencode(hit, src, temp, (line) => {
+        const doneSec = stampOf(line);
+        if (doneSec === null || !totalSec) return;
+        const pct = Math.min(99, Math.max(1, Math.round((doneSec / totalSec) * 100)));
+        if (pct <= lastPct) return;
+        lastPct = pct;
+        push('result', { ok: null, file: src, phase: 'encode', pct, before, totalSec, elapsedMs: Date.now() - encStarted });
       });
-      if (result.code !== 0 || !(await exists(out)) || !(await hasMoov(out))) {
-        try { await fsp.unlink(out); } catch { /* 没有就算了 */ }
-        say('warn', 'remux failed', src, result.stderr.slice(-600));
+      if (enc.code !== 0 || !(await exists(temp)) || !(await hasMoov(temp))) {
+        say('warn', 'reencode failed', src, enc.stderr.slice(-600));
+        push('result', { ok: false, file: src, mode: 'visual', before, error: 'encode-failed' });
+        return;
+      }
+      const after = (await fsp.stat(temp)).size;
+      push('result', { ok: null, file: src, phase: 'verify', pct: 100, before, after, totalSec, elapsedMs: Date.now() - encStarted });
+      const quality = await measureQuality(hit, src, temp);
+      say('info', 'encoded', src, before, after, 'ssim=', quality.ssim, 'psnr=', quality.psnr);
+      const ssimMin = Number(config.ssimMin) || 0.98;
+      const psnrMin = Number(config.psnrMin) || 45;
+      // 双指标校验：两项都必须量到，缺一项就算校验不完整，整份作废。
+      if (quality.ssim === null || quality.psnr === null) {
+        say('warn', 'quality metric missing, discard', src, quality.ssim, quality.psnr);
         push('result', {
-          ok: false, file: src, mode: 'lossless', before, error: 'remux-failed',
-          // webm / vp9 之类装不进 mp4：这时只有重编一条路
-          hint: ext === '.mp4' || ext === '.mov' || ext === '.m4v' ? null : 'container-incompatible',
+          ok: false, file: src, mode: 'visual', before, after, error: 'quality-unavailable',
+          ssim: quality.ssim, psnr: quality.psnr, ssimMin, psnrMin,
         });
         return;
       }
-      const after = (await fsp.stat(out)).size;
-      if (after >= before * 0.999) {
-        try { await fsp.unlink(out); } catch { /* 忽略 */ }
-        push('result', { ok: false, file: src, mode: 'lossless', before, after: before, error: 'already-tight' });
+      if (quality.ssim < ssimMin || quality.psnr < psnrMin) {
+        say('info', 'below quality gate, kept original', src, quality.ssim, quality.psnr);
+        push('result', {
+          ok: false, file: src, mode: 'visual', before, after, error: 'quality-below',
+          ssim: quality.ssim, psnr: quality.psnr, ssimMin, psnrMin,
+        });
         return;
       }
-      await finish(src, out, before, after, null, 'lossless');
-      return;
-    }
-
-    // visual
-    const encStarted = Date.now();
-    let lastPct = -1;
-    const enc = await reencode(hit, src, out, (line) => {
-      const done = stampOf(line);
-      if (done === null || !totalSec) return;
-      const pct = Math.min(99, Math.max(1, Math.round((done / totalSec) * 100)));
-      if (pct <= lastPct) return;
-      lastPct = pct;
-      push('result', { ok: null, file: src, phase: 'encode', pct, before, totalSec, elapsedMs: Date.now() - encStarted });
-    });
-    if (enc.code !== 0 || !(await exists(out)) || !(await hasMoov(out))) {
-      try { await fsp.unlink(out); } catch { /* 忽略 */ }
-      say('warn', 'reencode failed', src, enc.stderr.slice(-600));
-      push('result', { ok: false, file: src, mode: 'visual', before, error: 'encode-failed' });
-      return;
-    }
-    const after = (await fsp.stat(out)).size;
-    push('result', { ok: null, file: src, phase: 'verify', pct: 100, before, after, totalSec, elapsedMs: Date.now() - encStarted });
-    const quality = await measureQuality(hit, src, out);
-    say('info', 'encoded', src, before, after, 'ssim=', quality.ssim, 'psnr=', quality.psnr);
-    const ssimMin = Number(config.ssimMin) || 0.98;
-    const psnrMin = Number(config.psnrMin) || 45;
-    if (quality.ssim === null && quality.psnr === null) {
-      try { await fsp.unlink(out); } catch { /* 忽略 */ }
-      push('result', { ok: false, file: src, mode: 'visual', before, error: 'quality-unavailable' });
-      return;
-    }
-    if ((quality.ssim !== null && quality.ssim < ssimMin) || (quality.psnr !== null && quality.psnr < psnrMin)) {
-      try { await fsp.unlink(out); } catch { /* 忽略 */ }
-      say('info', 'below quality gate, kept original', src, quality.ssim, quality.psnr);
-      push('result', {
-        ok: false, file: src, mode: 'visual', before, after, error: 'quality-below',
-        ssim: quality.ssim, psnr: quality.psnr, ssimMin, psnrMin,
-      });
-      return;
-    }
-    if (after >= before * 0.999) {
-      try { await fsp.unlink(out); } catch { /* 忽略 */ }
-      push('result', { ok: false, file: src, mode: 'visual', before, after, error: 'already-tight', ssim: quality.ssim, psnr: quality.psnr });
-      return;
-    }
-    await finish(src, out, before, after, quality, 'visual');
-  };
-
-  const finish = async (src, out, before, after, quality, mode) => {
-    const dir = path.dirname(src);
-    const ext = path.extname(src);
-    const base = path.basename(src, ext);
-    const ssim = quality?.ssim ?? null;
-    const psnr = quality?.psnr ?? null;
-    let finalPath = out;
-
-    if (config.replaceOriginal) {
-      try {
-        const vault = path.join(dir, '原片');
-        await fsp.mkdir(vault, { recursive: true });
-        const backup = await uniquePath(vault, `${base}${ext}`, '');
-        await fsp.rename(src, backup);
-        finalPath = path.join(dir, `${base}.mp4`);
-        await fsp.rename(out, finalPath);
-      } catch (error) {
-        say('warn', 'replace original failed, keeping both', error);
-        finalPath = await uniquePath(dir, `${base} 瘦身`, '.mp4');
-        await fsp.rename(out, finalPath).catch(() => {});
+      if (after >= before * 0.999) {
+        push('result', { ok: false, file: src, mode: 'visual', before, after, error: 'already-tight', ssim: quality.ssim, psnr: quality.psnr });
+        return;
       }
-    } else {
-      finalPath = await uniquePath(dir, `${base} 瘦身`, '.mp4');
-      await fsp.rename(out, finalPath);
+      committed = await finish(src, temp, before, after, quality, 'visual');
+    } finally {
+      // 只清理本任务自己创建的临时文件；成品已经提交的话 temp 早就不在了
+      if (!committed) { try { await fsp.unlink(temp); } catch { /* 没留下就算了 */ } }
     }
-
-    say('info', 'done', src, mode, before, after, 'ssim=', ssim, 'psnr=', psnr);
-    push('result', {
-      ok: true, file: src, output: finalPath, mode, before, after,
-      savedPct: before > 0 ? Math.round((1 - after / before) * 1000) / 10 : 0,
-      savedMb: mb(before - after), ssim, psnr,
-    });
   };
 
   /* ---- 扫描 ---- */
@@ -476,6 +550,8 @@ module.exports = (api) => {
       const now = Date.now();
       const ready = [];
       let pendingNewest = 0;
+      const seen = new Set();
+
       for (const dir of dirs) {
         let entries = [];
         try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { continue; }
@@ -486,39 +562,50 @@ module.exports = (api) => {
           if (name.startsWith('.') || name.startsWith('~')) continue;
           const ext = path.extname(name).toLowerCase();
           if (!VIDEO_EXT.has(ext)) continue;
-          if (/瘦身|\.optimized\./i.test(name)) {
-            // 上次半路被打断留下的半成品：半小时没人动就清掉。
-            if (/瘦身\.partial\.mp4$/i.test(name)) {
-              try {
-                const stale = await fsp.stat(path.join(dir, name));
-                if (stale.mtimeMs < now - 1800000) await fsp.unlink(path.join(dir, name));
-              } catch { /* 忽略 */ }
-            }
-            continue;
-          }
           const full = path.join(dir, name);
+          seen.add(full);
+          // 本模组自己的产物与临时文件：一律不碰（半路被打断的临时文件也不替别人删）
+          if (OWN_TEMP.test(name)) continue;
+          if (/瘦身/.test(name)) continue;
+
           let stat;
           try { stat = await fsp.stat(full); } catch { continue; }
           // 键必须带 size + mtime：只按路径记，失败的文件下一轮就对不上，会被反复重跑。
-          if (done.has(keyOf(full, stat))) continue;
+          if (done.has(keyOf(full, stat))) { arrivals.delete(full); continue; }
+          // 处理范围：只认「运行期间新出现的文件」；目录里原有的历史片要用户手动放行
+          if (!bootstrapped) continue;
+          if (Date.now() >= existingUntil && !arrivals.has(full)) continue;
           if (stat.mtimeMs > now - SETTLE_MS) { if (stat.mtimeMs > pendingNewest) pendingNewest = stat.mtimeMs; continue; } // 可能还在写
-          const seen = watching.get(full);
-          if (!seen || seen.size !== stat.size) {
+          const prev = watching.get(full);
+          if (!prev || prev.size !== stat.size) {
             watching.set(full, { size: stat.size, firstSeen: now });
             if (stat.mtimeMs > pendingNewest) pendingNewest = stat.mtimeMs;
             continue;
           }
-          if (now - seen.firstSeen < SETTLE_MS) { if (stat.mtimeMs > pendingNewest) pendingNewest = stat.mtimeMs; continue; }
+          if (now - prev.firstSeen < SETTLE_MS) { if (stat.mtimeMs > pendingNewest) pendingNewest = stat.mtimeMs; continue; }
           watching.delete(full);
           ready.push({ full, stat });
         }
       }
 
+      // 第一轮只用来认路：把启动前就在目录里的文件全部记成「已知」，不当作新导出。
+      // 但这一轮之后新冒出来的文件要能认出来，所以新文件在下面按「未被 known 记录」判定。
+      if (!bootstrapped) {
+        for (const full of seen) known.add(full);
+        bootstrapped = true;
+        return;
+      }
+      for (const full of seen) {
+        if (known.has(full)) continue;
+        known.add(full);
+        arrivals.add(full); // 运行期间新出现
+      }
+      for (const full of [...known]) if (!seen.has(full)) { known.delete(full); arrivals.delete(full); watching.delete(full); }
+
       // 先扫完所有目录再动手：刚导出的新片可能还在落盘（这一轮被跳过的正是它），
-      // 若边扫边压，根目录里的旧片会先把位置占住，新导出的就得排到后面去。
-      // 顺序按写入时间从新到旧：刚导出的一定最先压，历史片子慢慢排队。
+      // 若边扫边压，目录里的旧片会先把位置占住，新导出的就得排到后面去。
+      // 顺序按写入时间从新到旧。
       ready.sort((a, b) => b.stat.mtimeMs - a.stat.mtimeMs);
-      // 还有比手上这份更新的片子在落盘，就先等它落稳（一两个轮询周期），别让旧片占住编码位
       if (ready.length && pendingNewest > ready[0].stat.mtimeMs) {
         scanning = false;
         return;
@@ -534,6 +621,7 @@ module.exports = (api) => {
         } finally {
           // 成功失败都记一笔：失败的文件别每 3 秒重来一次，除非它又被写过（mtime 变了）。
           done.add(keyOf(item.full, item.stat));
+          arrivals.delete(item.full);
           void saveDone();
           busy = false;
         }
@@ -557,22 +645,29 @@ module.exports = (api) => {
     next.ssimMin = Math.max(0.9, Math.min(0.999, Number(next.ssimMin) || 0.98));
     next.psnrMin = Math.max(30, Math.min(60, Number(next.psnrMin) || 45));
     next.mode = next.mode === 'visual' ? 'visual' : 'lossless';
+    next.watchVideosRoot = next.watchVideosRoot !== false;
     const changed = JSON.stringify(next) !== JSON.stringify(config);
     config = next;
     if (changed) { done = new Set(); doneLoaded = false; watching.clear(); }
     start();
-    return { ok: true, watching: await watchDirs(), ffmpeg: ffmpegCache?.path || null };
+    return { ok: true, watching: await watchDirs(), ffmpeg: ffmpegCache?.path || null, autoNewOnly: true };
   });
 
-  api.rpc.handle('scan-now', async () => {
-    await tick();
-    return { ok: true, watching: await watchDirs() };
+  // 用户明确要求处理目录里已有的片子（历史）时才走这里：放行一小段时间，够了就自动收回。
+  api.rpc.handle('scan-existing', async () => {
+    existingUntil = Date.now() + 180000;
+    try {
+      await tick();
+    } finally { /* 交给轮询继续把落稳的文件排队，时间到自动收回 */ }
+    return { ok: true, watching: await watchDirs(), windowMin: 3 };
   });
 
   api.rpc.handle('status', async () => ({
     ok: true,
     ffmpeg: (await resolveFfmpeg(config.ffmpegPath))?.path || null,
     watching: await watchDirs(),
+    autoNewOnly: true,
+    queued: arrivals.size,
   }));
 
   api.onDispose(() => {
