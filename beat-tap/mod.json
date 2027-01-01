@@ -9,6 +9,7 @@
   "author": "baixiao",
   "description": "把正在播的歌变成一个小游戏：拍点从上方落下来，在准线上按 J（或点一下画面）接住。拍点直接读宿主已经存下的分析结果（folium.analysis.getBeats），本模组不跑推理、不变速、不改音质，只读时间轴。判三档：完美 ±60ms、不错 ±120ms、勉强 ±200ms；连击断在漏拍上，结算给命中率与最高分，最高分按歌存本地。没有存过拍点的歌会明说，指点去哪里跑一次分析。桌面端。",
   "client": "client.mjs",
+  "preview": "preview.jpg",
   "permissions": [
     "filesystem.data"
   ]
