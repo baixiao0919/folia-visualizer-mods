@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@main/assets/hero-4new.jpg?v=2" alt="Folia 新四件：歌词卡 / 打拍 / 电台主播 / 跟唱打分" width="100%">
+  <img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@99799c371ad5df3a55b809ad038c521856e17ef1/assets/hero-4new.jpg" alt="Folia 新四件：歌词卡 / 打拍 / 电台主播 / 跟唱打分" width="100%">
 </p>
 
 <p align="center">
@@ -100,27 +100,27 @@ MV 影院按「换源」在各平台之间切换：酷狗、网易云、QQ 音�
 预览都是 Folia 实机运行截图（1280×720），就是各目录下的 `preview.jpg`。
 
 <p align="center">
-  <img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@main/assets/hero-4new.jpg?v=2" width="100%" alt="新四件">
+  <img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@99799c371ad5df3a55b809ad038c521856e17ef1/assets/hero-4new.jpg" width="100%" alt="新四件">
 </p>
 
 <table>
   <tr>
     <td align="center" width="50%">
-      <a href="lyric-card"><img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@main/lyric-card/preview.jpg?v=2" width="440" alt="歌词卡"></a><br>
+      <a href="lyric-card"><img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@99799c371ad5df3a55b809ad038c521856e17ef1/lyric-card/preview.jpg" width="440" alt="歌词卡"></a><br>
       <sub><b>歌词卡</b> · <code>lyric-card</code><br>歌词排进竖版画布，右下署名，点一下存 PNG</sub>
     </td>
     <td align="center" width="50%">
-      <a href="beat-tap"><img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@main/beat-tap/preview.jpg?v=2" width="440" alt="打拍"></a><br>
+      <a href="beat-tap"><img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@99799c371ad5df3a55b809ad038c521856e17ef1/beat-tap/preview.jpg" width="440" alt="打拍"></a><br>
       <sub><b>打拍</b> · <code>beat-tap</code><br>拍点下落，J 键判定，右上角是分数与连击</sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <a href="radio-host"><img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@main/radio-host/preview.jpg?v=2" width="440" alt="电台主播"></a><br>
+      <a href="radio-host"><img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@99799c371ad5df3a55b809ad038c521856e17ef1/radio-host/preview.jpg" width="440" alt="电台主播"></a><br>
       <sub><b>电台主播</b> · <code>radio-host</code><br>换歌即报幕，右上角弹一条串场提示</sub>
     </td>
     <td align="center" width="50%">
-      <a href="sing-score"><img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@main/sing-score/preview.jpg?v=2" width="440" alt="跟唱打分"></a><br>
+      <a href="sing-score"><img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@99799c371ad5df3a55b809ad038c521856e17ef1/sing-score/preview.jpg" width="440" alt="跟唱打分"></a><br>
       <sub><b>跟唱打分</b> · <code>sing-score</code><br>读到 G#3 · 204Hz，音高折线与跟唱指数同屏</sub>
     </td>
   </tr>
@@ -181,7 +181,7 @@ assets/                hero-4new.jpg 新四件头图、hero-3mods.jpg 旧头图�
 
 ## 图片
 
-README 里的图都指向 jsDelivr 镜像（`gcore.jsdelivr.net`）；`raw.githubusercontent.com` 在部分网络下不可达，直接用相对路径会显示不出来。图仍以仓库里的原文件为准。
+README 里的图都指向 jsDelivr 镜像（`gcore.jsdelivr.net`）；新四件的图按提交号固定版本，避免 CDN 缓存给旧图。`raw.githubusercontent.com` 在部分网络下不可达，直接用相对路径会显示不出来。图仍以仓库里的原文件为准。
 
 ## 免责声明
 
