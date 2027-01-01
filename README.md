@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/hero-3mods.jpg" alt="Folia 模组：文字PV / 提示词 / MV 影院 / MV 下载 / 导出瘦身，五个独立模组" width="100%">
+  <img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@main/assets/hero-4new.jpg" alt="Folia 新四件：歌词卡 / 打拍 / 电台主播 / 跟唱打分" width="100%">
 </p>
 
 <p align="center">
@@ -8,12 +8,16 @@
   <img src="https://img.shields.io/badge/kugou--mv--cinema-1.2.6-e05d44?labelColor=555555" height="22" alt="kugou-mv-cinema 1.2.6">
   <img src="https://img.shields.io/badge/mv--export--button-1.1.0-e05d44?labelColor=555555" height="22" alt="mv-export-button 1.1.0">
   <img src="https://img.shields.io/badge/export--shrink-1.1.0-e05d44?labelColor=555555" height="22" alt="export-shrink 1.1.0">
-  <img src="assets/badges/folia.png" height="22" alt="Folia >= 0.8.0">
-  <img src="assets/badges/folium.png" height="22" alt="Folium 1.10">
-  <img src="assets/badges/license.png" height="22" alt="MIT">
+  <img src="https://img.shields.io/badge/lyric--card-1.0.0-e05d44?labelColor=555555" height="22" alt="lyric-card 1.0.0">
+  <img src="https://img.shields.io/badge/beat--tap-1.0.0-e05d44?labelColor=555555" height="22" alt="beat-tap 1.0.0">
+  <img src="https://img.shields.io/badge/radio--host-1.0.0-e05d44?labelColor=555555" height="22" alt="radio-host 1.0.0">
+  <img src="https://img.shields.io/badge/sing--score-1.0.0-e05d44?labelColor=555555" height="22" alt="sing-score 1.0.0">
+  <img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@main/assets/badges/folia.png" height="22" alt="Folia >= 0.8.0">
+  <img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@main/assets/badges/folium.png" height="22" alt="Folium 2.5">
+  <img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@main/assets/badges/license.png" height="22" alt="MIT">
 </p>
 
-五个模组。文字PV 把 JIZURA 的整页编辑台搬进 Folia，播放页点一下就换一版画面；提示词把逐词打字、残影飞出、镜头推近做成一张极简的歌词卡片；MV 影院在进度条右侧加一枚按钮，点开就是这首歌的全窗 MV；MV 下载在播放条底部胶囊里放一枚通用导出键，任意歌词动画都能按当前画面导 MP4。各自独立安装、独立启用、独立卸载。导出瘦身盯住妙控窗的导出目录，录完落稳就自动压体积，画面不糊。
+九个模组。文字PV 把 JIZURA 的整页编辑台搬进 Folia，播放页点一下就换一版画面；提示词把逐词打字、残影飞出、镜头推近做成一张极简的歌词卡片；MV 影院在进度条右侧加一枚按钮，点开就是这首歌的全窗 MV；MV 下载在播放条底部胶囊里放一枚通用导出键，任意歌词动画都能按当前画面导 MP4；导出瘦身盯住妙控窗的导出目录，录完落稳就自动压体积，画面不糊。新加的四件都在播放器面板的图标行里：歌词卡一键出分享图、打拍跟拍点打分、电台主播换歌即报幕、跟唱打分用麦克风给跟唱指数。各自独立安装、独立启用、独立卸载。
 
 源码同时提交到 [folium-compound](https://github.com/chthollyphile/folium-compound) 审查收录。
 
@@ -42,6 +46,22 @@
     <td><b>导出瘦身</b><br><code>export-shrink</code></td>
     <td>妙控窗「导出视频」录完、文件落稳后自动压一遍体积：只减体积，画面不变糊。实测落盘后 3.5 秒开始压，右下角浮卡显示百分比、进度条、已用与剩余时间，压完变绿弹一句结果。默认 libx264 CRF 18 重编画面、音频原样 copy，编完一次解码同时算 SSIM 与 PSNR，低于 0.98 或 45 dB 整份作废、原片分毫不动（1440p30 录制片 63.2 MB → 37.3 MB，省 41%，SSIM 0.9917 / PSNR 48.5 dB）；另有无损重封装，只换容器。新导出永远排在历史片前面。桌面端。</td>
   </tr>
+  <tr>
+    <td><b>歌词卡</b><br><code>lyric-card</code></td>
+    <td>播放器面板多一个「歌词卡」标签：当前歌词排进一张图，三种画布 1080×1440 / 1080×1080 / 1920×1080，背景可选封面虚化或主题渐变，底部频段条读当前播放的频谱，右下署名默认 <code>baixiao</code>。点「保存 PNG」写进 <code>图片\Folia 歌词卡</code> 并直接定位到文件。封面由主进程下载转 data URL 回传，canvas 不会被跨域污染；歌词开头的「歌名 - 歌手」制作信息行自动跳过；断行中文按字、西文按词，不会把单词劈成两半。</td>
+  </tr>
+  <tr>
+    <td><b>打拍</b><br><code>beat-tap</code></td>
+    <td>拍点从天而降，方块落到底线时按 <b>J</b> 或点画面判定；重拍是金色大块。判定键故意不用空格（空格留给宿主播放 / 暂停）。完美 ±60 ms 记 100 分、不错 ±120 ms 记 70、勉强 ±200 ms 记 40，连击累加、漏拍断连，歌尾结算命中率 / 最高连击 / 总分。拍点直接读宿主已存的分析结果，模组不跑推理、零额外开销；最高分按歌曲存在模组自己的数据里。</td>
+  </tr>
+  <tr>
+    <td><b>电台主播</b><br><code>radio-host</code></td>
+    <td>换歌时用系统语音念一句串场词，同时弹一条提示，静音也看得见。十二套句式按歌名 / 歌手 / 专辑随机拼，纯本地模板，不联网、不调 AI。可调语速 0.7–1.4、开口延迟（默认 800 ms，留给前奏）、说话时是否压低音乐及压到多少；压低走宿主音量接口，念完还原。从暂停接着放不算换歌，启动后头 3 秒的恢复事件不报幕。</td>
+  </tr>
+  <tr>
+    <td><b>跟唱打分</b><br><code>sing-score</code></td>
+    <td>拿麦克风给一段跟唱打 0–100 分：实时显示音名与频率（如 <code>G#3 · 204Hz</code>）、音高折线、当前歌词行与音量。自相关估基频 80–1000 Hz 并做抛物线插值细化；开始时先量 1.2 秒环境噪声定阈值，不同麦克风增益不用手调。判分三项加权：出声率 0.5 / 跟句率 0.3 / 稳定度 0.2——<b>不打音准</b>，模组拿不到旋律曲线，硬判就是编。最高分按歌曲存在模组数据里。外放会把音乐当成你在唱，必须戴耳机。</td>
+  </tr>
 </table>
 
 文字PV 与提示词都不需要账号。文字PV 的编辑台整页内置在模组里，提示词的 Pixi 运行时打在 `stage/stage.js` 里；歌词、主题四色与字体由 Folia 推入。唯一的网络请求是向 `cdn.jsdmirror.cn` 取 Folia 同款衬线字体（Noto Serif SC）垫底。字体上两者走两条路：文字PV 1.1.0 起不再自带字体系统，直接跟随 Folia 的主题字体；提示词仍可在样式设置里自己选一份本机字体文件。MV 下载同样不需要账号，导出只在本机完成。
@@ -53,35 +73,62 @@ MV 影院按「换源」在各平台之间切换：酷狗、网易云、QQ 音�
 <table>
   <tr>
     <td align="center" width="33%">
-      <a href="visualizer-kinetic"><img src="visualizer-kinetic/preview.jpg" width="340" alt="文字PV"></a><br>
+      <a href="visualizer-kinetic"><img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@main/visualizer-kinetic/preview.jpg" width="340" alt="文字PV"></a><br>
       <sub><b>文字PV</b> · <code>visualizer-kinetic</code><br>红色主题下的整页大字</sub>
     </td>
     <td align="center" width="33%">
-      <a href="visualizer-prompt"><img src="visualizer-prompt/preview.jpg" width="340" alt="提示词"></a><br>
+      <a href="visualizer-prompt"><img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@main/visualizer-prompt/preview.jpg" width="340" alt="提示词"></a><br>
       <sub><b>提示词</b> · <code>visualizer-prompt</code><br>黑底星空里的逐词小窗</sub>
     </td>
     <td align="center" width="33%">
-      <a href="kugou-mv-cinema"><img src="kugou-mv-cinema/preview.jpg" width="340" alt="MV 影院"></a><br>
+      <a href="kugou-mv-cinema"><img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@main/kugou-mv-cinema/preview.jpg" width="340" alt="MV 影院"></a><br>
       <sub><b>MV 影院</b> · <code>kugou-mv-cinema</code><br>全窗铺满的 MV，底部是换源、比例与画质</sub>
     </td>
   </tr>
 </table>
 
 <p align="center">
-  <a href="mv-export-button"><img src="mv-export-button/preview.jpg" width="720" alt="MV 下载"></a><br>
+  <a href="mv-export-button"><img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@main/mv-export-button/preview.jpg" width="720" alt="MV 下载"></a><br>
   <sub><b>MV 下载</b> · <code>mv-export-button</code><br>播放条底部胶囊里的下载键与导出浮窗</sub>
 </p>
 
 <p align="center">
-  <a href="export-shrink"><img src="export-shrink/preview.jpg" width="720" alt="导出瘦身"></a><br>
+  <a href="export-shrink"><img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@main/export-shrink/preview.jpg" width="720" alt="导出瘦身"></a><br>
   <sub><b>导出瘦身</b> · <code>export-shrink</code><br>妙控窗导出完成后自动压缩，右下角浮卡显示进度</sub>
 </p>
 
 预览都是 Folia 实机运行截图（1280×720），就是各目录下的 `preview.jpg`。
 
+<p align="center">
+  <img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@main/assets/hero-4new.jpg" width="100%" alt="新四件">
+</p>
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <a href="lyric-card"><img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@main/lyric-card/preview.jpg" width="440" alt="歌词卡"></a><br>
+      <sub><b>歌词卡</b> · <code>lyric-card</code><br>歌词排进竖版画布，右下署名，点一下存 PNG</sub>
+    </td>
+    <td align="center" width="50%">
+      <a href="beat-tap"><img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@main/beat-tap/preview.jpg" width="440" alt="打拍"></a><br>
+      <sub><b>打拍</b> · <code>beat-tap</code><br>拍点下落，J 键判定，右上角是分数与连击</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="radio-host"><img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@main/radio-host/preview.jpg" width="440" alt="电台主播"></a><br>
+      <sub><b>电台主播</b> · <code>radio-host</code><br>换歌即报幕，右上角弹一条串场提示</sub>
+    </td>
+    <td align="center" width="50%">
+      <a href="sing-score"><img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@main/sing-score/preview.jpg" width="440" alt="跟唱打分"></a><br>
+      <sub><b>跟唱打分</b> · <code>sing-score</code><br>读到 G#3 · 204Hz，音高折线与跟唱指数同屏</sub>
+    </td>
+  </tr>
+</table>
+
 ## 安装
 
-仓库不发 Release，版本用 tag 标记（`visualizer-kinetic-v*` / `visualizer-prompt-v*` / `kugou-mv-cinema-v*` / `mv-export-button-v*` / `export-shrink-v*`，具体号看上方徽章），代码以 `main` 为准。
+仓库不发 Release，版本用 tag 标记（`visualizer-kinetic-v*` / `visualizer-prompt-v*` / `kugou-mv-cinema-v*` / `mv-export-button-v*` / `export-shrink-v*` / `lyric-card-v*` / `beat-tap-v*` / `radio-host-v*` / `sing-score-v*`，具体号看上方徽章），代码以 `main` 为准。
 
 1. 拿包：市场收录通过后，在 Folia「设置 → 模组 → 市场」里直接装；收录前用页面右上「Code → Download ZIP」取整仓。
 2. 装进去：把 `mod.json` 所在的整个目录复制到 `%APPDATA%\Folia\mods\`，或把打包好的 zip 直接拖进「设置 → 模组」面板。
@@ -94,6 +141,11 @@ MV 影院按「换源」在各平台之间切换：酷狗、网易云、QQ 音�
 - **提示词**：装好即用，字号、行距、镜头推近幅度等参数在样式设置面板里调。
 - **MV 影院**：把鼠标移到走带条上，右侧「MV」按钮即出现（命令面板「看这首歌的 MV」同效）。进去点画面播放 / 暂停，←/→ 快退快进 5 秒，空格播放暂停，Esc 退出；鼠标不动 3 秒控件自动收起。底部胶囊切比例（铺满 / 拉伸 / 适应，记忆），右边那颗切画质。搜错了点「换源」：顶部一排平台（酷狗 / 网易云 / QQ 音乐 / B站），下面是同一首歌的候选，点一支就地换过去。B站高清与弹幕设置在弹幕条与画质菜单里。
 - **MV 下载**：把鼠标移到走带条上，底部胶囊右侧出现下载键。点开选画面比例、分辨率和帧率；竖屏比例会标「竖屏」，能选到哪一档按宿主导出上限置灰。范围默认当前句，也可「从当前位置开始」或按「第几句到第几句」截取；整首导出会提示长歌较慢。浮窗是钉住的，鼠标移进去不会消失，按 × / Esc / 选分辨率才关。导出期间按钮转圈并禁用，进度由 Folia 自己的导出状态显示。文字PV 激活时这枚键自动隐藏，用文字PV 自己的下载键即可。
+
+- **新四件的入口**：都挂在播放器面板的图标行里——返回播放器 → 展开歌曲卡片 → 卡片底部图标行，从左往右依次是歌词卡（<code>image</code>）、打拍（<code>drum</code>）、跟唱（<code>mic</code>）；电台主播不进图标行，装好启用后自动生效，参数在「设置 → 模组 → 电台主播」里调。
+- **歌词卡**：切到「歌词卡」标签，选画布尺寸与背景，点「保存 PNG」。没有歌词时出「纯音乐，请欣赏」。
+- **打拍**：切到「打拍」标签，开播后拍点自动下落，按 <b>J</b> 或直接点画面。想重来点画面右上角的重新开始。
+- **跟唱打分**：切到「跟唱」标签，点「开始跟唱」，先静 1.2 秒让它量一次环境噪声，然后跟着唱；点「结束并结算」出分数。戴耳机，别外放。
 
 ## 歌词字体
 
@@ -111,7 +163,11 @@ visualizer-prompt/     提示词：client.mjs 注册样式，stage/ 是预构建
 kugou-mv-cinema/       MV 影院：client.mjs 是全屏层，index.cjs 走主进程取四家片源与 B站弹幕 / 互动
 mv-export-button/      MV 下载：client.mjs 是播放条按钮与浮窗，index.cjs 走主进程取音频、调 ffmpeg 合 MP4
 export-shrink/         导出瘦身：client.mjs 是右下角浮卡与进度，index.cjs 盯导出目录、调 ffmpeg 压缩并校验 SSIM / PSNR
-assets/                hero-3mods.jpg 头图、badges/ 徽章
+lyric-card/            歌词卡：client.mjs 注册面板标签与 canvas 出图，index.cjs 走主进程取封面、写 PNG 到「图片」目录
+beat-tap/              打拍：client.mjs 注册面板标签，读宿主已存的拍点画下落方块并判分
+radio-host/            电台主播：client.mjs 监听换歌，系统语音报幕 + 提示，可选压低音乐
+sing-score/            跟唱打分：client.mjs 取麦克风、估基频、算跟唱指数
+assets/                hero-4new.jpg 新四件头图、hero-3mods.jpg 旧头图、badges/ 徽章
 ```
 
 ## 第三方与许可
@@ -120,11 +176,16 @@ assets/                hero-3mods.jpg 头图、badges/ 徽章
 - 「提示词」的渲染产物里含 PixiJS v8（MIT），见 `visualizer-prompt/THIRD_PARTY_NOTICES.md`。
 - 「MV 影院」不含第三方库；片源来自酷狗 / 网易云 / QQ 音乐 / B站的公开网页端，版权归各平台与原版权方，模组只读调用、不缓存、不转存。
 - 「MV 下载」不含第三方库；调用本机已有的 ffmpeg 合音，画面与音频都只留在本机。
+- 「歌词卡」「打拍」「电台主播」「跟唱打分」不含第三方库：报幕用系统自带语音合成，打分用 Web Audio 自己做自相关估频，画面全是 canvas 手绘。
 - 桥接与接入代码以 MIT 发布，见 `LICENSE`。
+
+## 图片
+
+README 里的图都指向 jsDelivr 镜像（`gcore.jsdelivr.net`）；`raw.githubusercontent.com` 在部分网络下不可达，直接用相对路径会显示不出来。图仍以仓库里的原文件为准。
 
 ## 免责声明
 
-这几个模组是个人自用的第三方插件，不是 Folia 官方产物，与上游作者无从属关系；按 MIT「按原样提供」，使用与安装风险自负。仓库里不含账号、密钥或内网信息：MV 影院的登录凭证只写进宿主凭证库 `api.secrets`，不进仓库也不进模组的明文数据文件。除了向 CDN 拉取 Folia 同款衬线字体（与主程序同一来源）之外，MV 影院只向所选平台的公开网页端发歌名与歌手以搜索 MV，不发起其他网络请求。MV 下载只做桌面端，不打包 ffmpeg，导出只写入系统标准用户文件夹。
+这几个模组是个人自用的第三方插件，不是 Folia 官方产物，与上游作者无从属关系；按 MIT「按原样提供」，使用与安装风险自负。仓库里不含账号、密钥或内网信息：MV 影院的登录凭证只写进宿主凭证库 `api.secrets`，不进仓库也不进模组的明文数据文件。除了向 CDN 拉取 Folia 同款衬线字体（与主程序同一来源）之外，MV 影院只向所选平台的公开网页端发歌名与歌手以搜索 MV，不发起其他网络请求。MV 下载只做桌面端，不打包 ffmpeg，导出只写入系统标准用户文件夹。跟唱打分只在你点「开始跟唱」时申请麦克风，音频在页面内实时算完即弃，不录音、不落盘、不上传；电台主播只用系统语音合成念模板句子，不发任何请求。
 
 
 
