@@ -9,7 +9,7 @@
   <img src="https://img.shields.io/badge/mv--export--button-1.1.0-e05d44?labelColor=555555" height="22" alt="mv-export-button 1.1.0">
   <img src="https://img.shields.io/badge/export--shrink-1.1.1-e05d44?labelColor=555555" height="22" alt="export-shrink 1.1.1">
   <img src="https://img.shields.io/badge/lyric--card-1.0.1-e05d44?labelColor=555555" height="22" alt="lyric-card 1.0.1">
-  <img src="https://img.shields.io/badge/beat--tap-1.1.0-e05d44?labelColor=555555" height="22" alt="beat-tap 1.1.0">
+  <img src="https://img.shields.io/badge/beat--tap-1.1.1-e05d44?labelColor=555555" height="22" alt="beat-tap 1.1.1">
   <img src="https://img.shields.io/badge/radio--host-1.0.1-e05d44?labelColor=555555" height="22" alt="radio-host 1.0.1">
   <img src="https://img.shields.io/badge/sing--score-1.0.1-e05d44?labelColor=555555" height="22" alt="sing-score 1.0.1">
   <img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@main/assets/badges/folia.png" height="22" alt="Folia >= 0.8.0">
@@ -144,7 +144,7 @@ MV 影院按「换源」在各平台之间切换：酷狗、网易云、QQ 音�
 
 - **新四件的入口**：都挂在播放器面板的图标行里——返回播放器 → 展开歌曲卡片 → 卡片底部图标行，从左往右依次是歌词卡（<code>image</code>）、打拍（<code>drum</code>）、跟唱（<code>mic</code>）；电台主播不进图标行，装好启用后自动生效，参数在「设置 → 模组 → 电台主播」里调。
 - **歌词卡**：切到「歌词卡」标签，选画布尺寸与背景，点「保存 PNG」。没有歌词时出「纯音乐，请欣赏」。
-- **打拍**：切到「打拍」标签，开播后箭头拍点沿四条轨下落，落线时按 <b>↑ ↓ ← →</b>（或 <b>W A S D</b>）；懒得分轨就直接点画面上对应那条轨。想换回单键玩法，点面板底部那枚模式按钮，之后按 <b>J</b> 判定。想重来点画面右上角的重新开始。
+- **打拍**：切到「打拍」标签，开播后箭头拍点沿四条轨下落，落线时按 <b>↑ ↓ ← →</b>（或 <b>W A S D</b>）；懒得分轨就直接点画面上对应那条轨。这块开着时方向键只算判定，不会把歌快进 / 后退。想换回单键玩法，点面板底部那枚模式按钮，之后按 <b>J</b> 判定。想重来点画面右上角的重新开始。
 - **跟唱打分**：切到「跟唱」标签，点「开始跟唱」，先静 1.2 秒让它量一次环境噪声，然后跟着唱；点「结束并结算」出分数。戴耳机，别外放。
 
 ## 歌词字体
