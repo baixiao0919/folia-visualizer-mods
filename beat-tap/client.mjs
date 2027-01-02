@@ -525,21 +525,29 @@ export default function activate(folium) {
             ctx.onFrame?.(tick);
             ctx.every?.(500, () => { resolveSong().catch(() => {}); });
 
+            const stopKey = (ev) => {
+                // 方向键既是判定键，按下时不能再让宿主拿去快进 / 后退，
+                // preventDefault 只挡浏览器默认行为，宿主的监听还照跑，所以三级都要拦
+                ev.preventDefault();
+                ev.stopPropagation();
+                ev.stopImmediatePropagation?.();
+            };
+
             const press = (ev) => {
                 if (ev && ev.type === 'keydown') {
                     // 长按的自动重复不算新的判定，按住一次只判一次
                     if (ev.repeat) {
-                        if (ev.code === 'KeyJ' || KEY_LANE[ev.code] !== undefined) ev.preventDefault();
+                        if (ev.code === 'KeyJ' || KEY_LANE[ev.code] !== undefined) stopKey(ev);
                         return;
                     }
                     const lane = KEY_LANE[ev.code];
                     if (lane !== undefined) {
-                        ev.preventDefault();
+                        stopKey(ev);
                         hit(mode === 'lanes' ? lane : null);
                         return;
                     }
                     if (ev.code !== 'KeyJ') return;
-                    ev.preventDefault();
+                    stopKey(ev);
                     hit(null);
                     return;
                 }
@@ -567,7 +575,8 @@ export default function activate(folium) {
                 if (document.activeElement && /input|textarea/i.test(document.activeElement.tagName)) return;
                 press(ev);
             };
-            window.addEventListener('keydown', keyHandler);
+            window.addEventListener('keydown', keyHandler, true);
+            document.addEventListener('keydown', keyHandler, true);
 
             // 换歌只是重新对一次曲目：同名不同歌手、快速切歌都靠 key 判断，Flush 在 resolveSong 里做
             ctx.onChange?.((() => { resolveSong().catch(() => {}); }));
@@ -587,7 +596,8 @@ export default function activate(folium) {
 
             return () => {
                 disposed = true;
-                window.removeEventListener('keydown', keyHandler);
+                window.removeEventListener('keydown', keyHandler, true);
+                document.removeEventListener('keydown', keyHandler, true);
                 // 面板关掉前把这一局入账（已经结算过的不会重复写）
                 void flushBest();
             };
