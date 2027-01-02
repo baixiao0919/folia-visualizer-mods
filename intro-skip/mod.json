@@ -1,0 +1,17 @@
+{
+  "folium": 2,
+  "folia": ">=0.8.6",
+  "repository": "https://github.com/baixiao0919/folia-visualizer-mods",
+  "bugs": "https://github.com/baixiao0919/folia-visualizer-mods/issues",
+  "id": "intro-skip",
+  "name": "跳过片头",
+  "version": "1.0.0",
+  "author": "baixiao",
+  "description": "片头自动跳过 15 秒、片尾剩不到 N 秒提前切下一首、长音频记住上次听到哪儿下次接着放。三件事都只调宿主的 seek / next：不改音频文件、不跑音频分析、不联网。桌面端。",
+  "client": "client.mjs",
+  "preview": "preview.jpg",
+  "permissions": [
+    "playback.control",
+    "filesystem.data"
+  ]
+}
