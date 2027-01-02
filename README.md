@@ -10,7 +10,7 @@
   <img src="https://img.shields.io/badge/export--shrink-1.1.1-e05d44?labelColor=555555" height="22" alt="export-shrink 1.1.1">
   <img src="https://img.shields.io/badge/lyric--card-1.0.1-e05d44?labelColor=555555" height="22" alt="lyric-card 1.0.1">
   <img src="https://img.shields.io/badge/beat--tap-1.1.1-e05d44?labelColor=555555" height="22" alt="beat-tap 1.1.1">
-  <img src="https://img.shields.io/badge/radio--host-1.0.1-e05d44?labelColor=555555" height="22" alt="radio-host 1.0.1">
+  <img src="https://img.shields.io/badge/radio--host-1.5.2-e05d44?labelColor=555555" height="22" alt="radio-host 1.5.2">
   <img src="https://img.shields.io/badge/sing--score-1.0.1-e05d44?labelColor=555555" height="22" alt="sing-score 1.0.1">
   <img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@main/assets/badges/folia.png" height="22" alt="Folia >= 0.8.0">
   <img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@main/assets/badges/folium.png" height="22" alt="Folium 2.5">
@@ -56,7 +56,7 @@
   </tr>
   <tr>
     <td><b>电台主播</b><br><code>radio-host</code></td>
-    <td>换歌时用系统语音念一句串场词，同时弹一条提示，静音也看得见。十二套句式按歌名 / 歌手 / 专辑随机拼，纯本地模板，不联网、不调 AI。可调语速 0.7–1.4、开口延迟（默认 800 ms，留给前奏）、说话时是否压低音乐及压到多少；压低走宿主音量接口，念完还原。从暂停接着放不算换歌，启动后头 3 秒的恢复事件不报幕。</td>
+    <td>换歌时像真电台那样念一段旁白：先读这首歌的歌词，认出场景、从词里挑一句原样念给你听，最后报歌名歌手，念的同时弹字幕。念的时候音乐按比例压下去（压到当前音量的几成可调），念完渐变抬回，350 ms 下、600 ms 上。声音只有一条路——小米 MiMo 神经语音：四款预置音色之外，还能写一段音色描述现造一把嗓子，再用一句「导演笔记」把腔调定成深夜电台女声；填了智谱 GLM 密钥（flash 免费额度），每首换歌都会真的去问「这首歌是怎么来的」，八种角度轮着写、带禁词与出口重复复查，问不到就退回两百多句内置语料，最近说过的句子不再说。没填密钥就只出字幕，不拿机械嗓子顶。从暂停接着放不算换歌。</td>
   </tr>
   <tr>
     <td><b>跟唱打分</b><br><code>sing-score</code></td>
@@ -116,8 +116,8 @@ MV 影院按「换源」在各平台之间切换：酷狗、网易云、QQ 音�
   </tr>
   <tr>
     <td align="center" width="50%">
-      <a href="radio-host"><img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@99799c371ad5df3a55b809ad038c521856e17ef1/radio-host/preview.jpg" width="440" alt="电台主播"></a><br>
-      <sub><b>电台主播</b> · <code>radio-host</code><br>换歌即报幕，右上角弹一条串场提示</sub>
+      <a href="radio-host"><img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@main/radio-host/preview.jpg" width="440" alt="电台主播"></a><br>
+      <sub><b>电台主播</b> · <code>radio-host</code><br>换歌即报幕，说着话音乐自己压下去</sub>
     </td>
     <td align="center" width="50%">
       <a href="sing-score"><img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@99799c371ad5df3a55b809ad038c521856e17ef1/sing-score/preview.jpg" width="440" alt="跟唱打分"></a><br>
@@ -165,7 +165,7 @@ mv-export-button/      MV 下载：client.mjs 是播放条按钮与浮窗，inde
 export-shrink/         导出瘦身：client.mjs 是右下角浮卡与进度，index.cjs 盯导出目录、调 ffmpeg 压缩并校验 SSIM / PSNR
 lyric-card/            歌词卡：client.mjs 注册面板标签与 canvas 出图，index.cjs 走主进程取封面、写 PNG 到「图片」目录
 beat-tap/              打拍：client.mjs 注册面板标签，读宿主已存的拍点画四轨下落箭头并判分
-radio-host/            电台主播：client.mjs 监听换歌，系统语音报幕 + 提示，可选压低音乐
+radio-host/            电台主播：client.mjs 监听换歌，算场景挑词、调 MiMo 出声、调 GLM 讲来处，按比例闪避
 sing-score/            跟唱打分：client.mjs 取麦克风、估基频、算跟唱指数
 assets/                hero-4new.jpg 新四件头图、hero-3mods.jpg 旧头图、badges/ 徽章
 ```
@@ -176,7 +176,7 @@ assets/                hero-4new.jpg 新四件头图、hero-3mods.jpg 旧头图�
 - 「提示词」的渲染产物里含 PixiJS v8（MIT），见 `visualizer-prompt/THIRD_PARTY_NOTICES.md`。
 - 「MV 影院」不含第三方库；片源来自酷狗 / 网易云 / QQ 音乐 / B站的公开网页端，版权归各平台与原版权方，模组只读调用、不缓存、不转存。
 - 「MV 下载」不含第三方库；调用本机已有的 ffmpeg 合音，画面与音频都只留在本机。
-- 「歌词卡」「打拍」「电台主播」「跟唱打分」不含第三方库：报幕用系统自带语音合成，打分用 Web Audio 自己做自相关估频，画面全是 canvas 手绘。
+- 「歌词卡」「打拍」「跟唱打分」不含第三方库：打分用 Web Audio 自己做自相关估频，画面全是 canvas 手绘。电台主播不含第三方库代码，语音走小米 MiMo 的公开接口、讲来处走智谱 GLM 的公开接口，密钥只进系统凭据库，不进仓库、不进模组数据文件。
 - 桥接与接入代码以 MIT 发布，见 `LICENSE`。
 
 ## 图片
@@ -185,7 +185,7 @@ README 里的图都指向 jsDelivr 镜像（`gcore.jsdelivr.net`）；新四件�
 
 ## 免责声明
 
-这几个模组是个人自用的第三方插件，不是 Folia 官方产物，与上游作者无从属关系；按 MIT「按原样提供」，使用与安装风险自负。仓库里不含账号、密钥或内网信息：MV 影院的登录凭证只写进宿主凭证库 `api.secrets`，不进仓库也不进模组的明文数据文件。除了向 CDN 拉取 Folia 同款衬线字体（与主程序同一来源）之外，MV 影院只向所选平台的公开网页端发歌名与歌手以搜索 MV，不发起其他网络请求。MV 下载只做桌面端，不打包 ffmpeg，导出只写入系统标准用户文件夹。跟唱打分只在你点「开始跟唱」时申请麦克风，音频在页面内实时算完即弃，不录音、不落盘、不上传；电台主播只用系统语音合成念模板句子，不发任何请求。
+这几个模组是个人自用的第三方插件，不是 Folia 官方产物，与上游作者无从属关系；按 MIT「按原样提供」，使用与安装风险自负。仓库里不含账号、密钥或内网信息：MV 影院的登录凭证只写进宿主凭证库 `api.secrets`，不进仓库也不进模组的明文数据文件。除了向 CDN 拉取 Folia 同款衬线字体（与主程序同一来源）之外，MV 影院只向所选平台的公开网页端发歌名与歌手以搜索 MV，不发起其他网络请求。MV 下载只做桌面端，不打包 ffmpeg，导出只写入系统标准用户文件夹。跟唱打分只在你点「开始跟唱」时申请麦克风，音频在页面内实时算完即弃，不录音、不落盘、不上传；电台主播只在你填了密钥时，把歌名、歌手与引用的那句词发给语音与文本服务，不填就只用内置语料和字幕，一个请求都不发。
 
 
 
