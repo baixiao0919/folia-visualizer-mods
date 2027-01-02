@@ -9,7 +9,7 @@
   <img src="https://img.shields.io/badge/mv--export--button-1.1.0-e05d44?labelColor=555555" height="22" alt="mv-export-button 1.1.0">
   <img src="https://img.shields.io/badge/export--shrink-1.1.1-e05d44?labelColor=555555" height="22" alt="export-shrink 1.1.1">
   <img src="https://img.shields.io/badge/lyric--card-1.0.1-e05d44?labelColor=555555" height="22" alt="lyric-card 1.0.1">
-  <img src="https://img.shields.io/badge/beat--tap-1.0.1-e05d44?labelColor=555555" height="22" alt="beat-tap 1.0.1">
+  <img src="https://img.shields.io/badge/beat--tap-1.1.0-e05d44?labelColor=555555" height="22" alt="beat-tap 1.1.0">
   <img src="https://img.shields.io/badge/radio--host-1.0.1-e05d44?labelColor=555555" height="22" alt="radio-host 1.0.1">
   <img src="https://img.shields.io/badge/sing--score-1.0.1-e05d44?labelColor=555555" height="22" alt="sing-score 1.0.1">
   <img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@main/assets/badges/folia.png" height="22" alt="Folia >= 0.8.0">
@@ -52,7 +52,7 @@
   </tr>
   <tr>
     <td><b>打拍</b><br><code>beat-tap</code></td>
-    <td>拍点从天而降，方块落到底线时按 <b>J</b> 或点画面判定；重拍是金色大块。判定键故意不用空格（空格留给宿主播放 / 暂停）。完美 ±60 ms 记 100 分、不错 ±120 ms 记 70、勉强 ±200 ms 记 40，连击累加、漏拍断连，歌尾结算命中率 / 最高连击 / 总分。拍点直接读宿主已存的分析结果，模组不跑推理、零额外开销；最高分按歌曲存在模组自己的数据里。</td>
+    <td>上下左右四条轨，箭头拍点往下落，落到判定线时按对应方向键（或 A / S / W / D）判定，也可以直接点画面上的那条轨。像舞团那样一排气色键帽就压在判定线下，按对了亮、按空了只弹个浅涟漪。重拍是带金边的大箭头。关键是方向键 —— 空格留给宿主播放 / 暂停。完美 ±60 ms 记 100 分、不错 ±120 ms 记 70、勉强 ±200 ms 记 40，连击累加、漏拍断连，歌尾结算准确率 / 最高连击 / 总分。面板底部一枚按钮可切回 1.0 的单键玩法（按 <b>J</b>，所有拍点按最近距离判定）。拍点直接读宿主已存的分析结果，模组不跑推理、零额外开销；最高分按歌曲存在模组自己的数据里。</td>
   </tr>
   <tr>
     <td><b>电台主播</b><br><code>radio-host</code></td>
@@ -110,8 +110,8 @@ MV 影院按「换源」在各平台之间切换：酷狗、网易云、QQ 音�
       <sub><b>歌词卡</b> · <code>lyric-card</code><br>歌词排进竖版画布，右下署名，点一下存 PNG</sub>
     </td>
     <td align="center" width="50%">
-      <a href="beat-tap"><img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@99799c371ad5df3a55b809ad038c521856e17ef1/beat-tap/preview.jpg" width="440" alt="打拍"></a><br>
-      <sub><b>打拍</b> · <code>beat-tap</code><br>拍点下落，J 键判定，右上角是分数与连击</sub>
+      <a href="beat-tap"><img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@80d35c6f1e356f8a554901cb020fd9dc5e406ccd/beat-tap/preview.jpg" width="440" alt="打拍"></a><br>
+      <sub><b>打拍</b> · <code>beat-tap</code><br>上下左右四轨下落，方向键踩拍，键帽就在判定线下</sub>
     </td>
   </tr>
   <tr>
@@ -144,7 +144,7 @@ MV 影院按「换源」在各平台之间切换：酷狗、网易云、QQ 音�
 
 - **新四件的入口**：都挂在播放器面板的图标行里——返回播放器 → 展开歌曲卡片 → 卡片底部图标行，从左往右依次是歌词卡（<code>image</code>）、打拍（<code>drum</code>）、跟唱（<code>mic</code>）；电台主播不进图标行，装好启用后自动生效，参数在「设置 → 模组 → 电台主播」里调。
 - **歌词卡**：切到「歌词卡」标签，选画布尺寸与背景，点「保存 PNG」。没有歌词时出「纯音乐，请欣赏」。
-- **打拍**：切到「打拍」标签，开播后拍点自动下落，按 <b>J</b> 或直接点画面。想重来点画面右上角的重新开始。
+- **打拍**：切到「打拍」标签，开播后箭头拍点沿四条轨下落，落线时按 <b>↑ ↓ ← →</b>（或 <b>W A S D</b>）；懒得分轨就直接点画面上对应那条轨。想换回单键玩法，点面板底部那枚模式按钮，之后按 <b>J</b> 判定。想重来点画面右上角的重新开始。
 - **跟唱打分**：切到「跟唱」标签，点「开始跟唱」，先静 1.2 秒让它量一次环境噪声，然后跟着唱；点「结束并结算」出分数。戴耳机，别外放。
 
 ## 歌词字体
@@ -164,7 +164,7 @@ kugou-mv-cinema/       MV 影院：client.mjs 是全屏层，index.cjs 走主进
 mv-export-button/      MV 下载：client.mjs 是播放条按钮与浮窗，index.cjs 走主进程取音频、调 ffmpeg 合 MP4
 export-shrink/         导出瘦身：client.mjs 是右下角浮卡与进度，index.cjs 盯导出目录、调 ffmpeg 压缩并校验 SSIM / PSNR
 lyric-card/            歌词卡：client.mjs 注册面板标签与 canvas 出图，index.cjs 走主进程取封面、写 PNG 到「图片」目录
-beat-tap/              打拍：client.mjs 注册面板标签，读宿主已存的拍点画下落方块并判分
+beat-tap/              打拍：client.mjs 注册面板标签，读宿主已存的拍点画四轨下落箭头并判分
 radio-host/            电台主播：client.mjs 监听换歌，系统语音报幕 + 提示，可选压低音乐
 sing-score/            跟唱打分：client.mjs 取麦克风、估基频、算跟唱指数
 assets/                hero-4new.jpg 新四件头图、hero-3mods.jpg 旧头图、badges/ 徽章
