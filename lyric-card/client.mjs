@@ -2,7 +2,8 @@
  * 歌词卡（lyric-card）
  *
  * 播放器面板里加一个「歌词卡」标签页：把正在播的这句歌词画成一张图，实时预览，一键存 PNG。
- * 画面全在本地画：封面由主进程取成 data URL（避免 canvas 被跨域污染），频段条读宿主分析器。
+ * 画面全在本地画：封面只在画面里读宿主已经缓存好的本地封面（自订协议），远程链接一律不读，
+ * 直接回退主题渐变；频段条读宿主分析器。
  */
 
 const SIZES = [
@@ -119,27 +120,53 @@ export default function activate(folium) {
         try { return String(section?.settings?.get?.()?.signature ?? '').trim(); } catch { return ''; }
     };
 
-    /** 封面取成 data URL：主进程下载后 base64 回传，画布就不会被跨域污染。 */
+    /**
+     * 封面两条路，都不碰画布的同源规则：
+     * - 本地协议（folia-cover:// / file: / blob: / data:）：画面里 fetch 成 ImageBitmap 直接画，同源，不会被污染；
+     * - 远程 https：交给主进程按「公开 HTTPS 图片、逐跳核验、限类型大小超时」的规则取回 data URL，再当本地图用。
+     * 两条都失败就返回 null，由主题渐变兜底。
+     */
+    const LOCAL_COVER = /^(data:|blob:|file:|folia-cover:|folia-transcode:|folia-mod:|folia-fnmusic:)/i;
+    const COVER_CACHE_MAX = 6;
     const coverCache = new Map();
-    const loadCover = async (url) => {
-        if (!url) return null;
-        if (coverCache.has(url)) return coverCache.get(url);
-        let dataUrl = null;
-        try {
-            const res = await folium.rpc.call('cover', { url });
-            if (res && typeof res.dataUrl === 'string' && res.dataUrl.startsWith('data:')) dataUrl = res.dataUrl;
-        } catch { dataUrl = null; }
-        coverCache.set(url, dataUrl);
-        return dataUrl;
-    };
 
-    const imageOf = (src) => new Promise((resolve) => {
+    const imageFromSrc = (src) => new Promise((resolve) => {
         if (!src) { resolve(null); return; }
         const img = new Image();
         img.onload = () => resolve(img);
         img.onerror = () => resolve(null);
         img.src = src;
     });
+
+    const loadCover = async (url) => {
+        if (!url) return null;
+        if (coverCache.has(url)) return coverCache.get(url);
+        let image = null;
+        if (LOCAL_COVER.test(url)) {
+            try {
+                const res = await fetch(url, { cache: 'force-cache' });
+                if (res.ok) {
+                    const blob = await res.blob();
+                    if (blob && /^image\//i.test(blob.type || '')) image = await createImageBitmap(blob);
+                }
+            } catch { image = null; }
+        } else if (/^https:/i.test(url)) {
+            try {
+                const res = await folium.rpc.call('cover', { url });
+                if (res && res.ok && typeof res.dataUrl === 'string' && res.dataUrl.startsWith('data:image/')) {
+                    image = await imageFromSrc(res.dataUrl);
+                }
+            } catch { image = null; }
+        }
+        if (coverCache.size >= COVER_CACHE_MAX) {
+            const oldest = coverCache.keys().next().value;
+            const stale = coverCache.get(oldest);
+            coverCache.delete(oldest);
+            try { stale?.close?.(); } catch { /* 已经在用了就算了 */ }
+        }
+        coverCache.set(url, image);
+        return image;
+    };
 
     const mountTab = (container, ctx) => {
         const state = { sizeId: 'story', bgId: 'cover', spectrum: true, translation: true };
@@ -434,7 +461,7 @@ export default function activate(folium) {
                 const url = (playback?.song && playback.song.coverUrl) || playback?.coverUrl || null;
                 if (url && url !== coverFor) {
                     coverFor = url;
-                    loadCover(url).then((dataUrl) => imageOf(dataUrl)).then((img) => {
+                    loadCover(url).then((img) => {
                         if (disposed) return;
                         if (url === coverFor) { coverImg = img; bgKey = ''; }
                         queue();

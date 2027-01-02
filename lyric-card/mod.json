@@ -5,13 +5,14 @@
   "bugs": "https://github.com/baixiao0919/folia-visualizer-mods/issues",
   "id": "lyric-card",
   "name": "歌词卡",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "baixiao",
-  "description": "把正在播的这一句歌词做成一张能直接发的图：播放器面板里多一个「歌词卡」标签页，实时预览成品，三种尺寸（9:16 / 1:1 / 16:9），背景可选专辑封面虚化或当前主题渐变，可选频段条与译文，点一下存成 PNG。成品存到「图片\\Folia 歌词卡」，存完在文件管理器里定位。封面由主进程下载后以 data URL 交给画面，不跨域污染画布；不联网取别的任何东西，不上传任何内容。桌面端。",
+  "description": "把正在播的这一句歌词做成一张能直接发的图：播放器面板里多一个「歌词卡」标签页，实时预览成品，三种尺寸（9:16 / 1:1 / 16:9），背景可选专辑封面虚化或当前主题渐变，可选频段条与译文，点一下存成 PNG。成品存到「图片\\Folia 歌词卡」，存完在文件管理器里定位，同名不覆盖（独占创建）。封面优先用宿主本地缓存的那张，只有远程 https 封面才会联网取一次：只接受公开 HTTPS 图片，逐跳核验协议与解析到的地址（内网、回环、CGNAT 一律拒绝），限制图片类型、12MB 上限与 15 秒超时，最多跳 3 次；取不到就回退主题渐变。不上传任何内容。桌面端。",
   "client": "client.mjs",
   "main": "index.cjs",
   "preview": "preview.jpg",
   "permissions": [
-    "filesystem.data"
+    "filesystem.data",
+    "net.fetch"
   ]
 }
