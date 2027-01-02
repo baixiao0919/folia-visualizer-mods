@@ -1,7 +1,9 @@
 /*
  * 打拍（beat-tap）
  *
- * 播放器面板里的一个小游戏：拍点从上面落下来，在准线上按 J 接住。
+ * 播放器面板里的一个小游戏：拍点从上面落下来，在准线上接住。
+ * 两种玩法：默认「方向键四轨」——箭头分 ←↓↑→ 四条轨落下，按对应方向键踩点；
+ * 也可切回「单键 J」——所有拍点走中间一条道，按 J 或点画面。
  * 拍点全部来自宿主已经存下的分析结果（folium.analysis.getBeats），这里只读时间轴。
  */
 
@@ -47,6 +49,24 @@ export default function activate(folium) {
             // 这一局是否已经结算入账（结算、换歌、卸载三处都要保证只存一次）
             let settled = false;
 
+            // 玩法：lanes = 方向键四轨（炫舞那种上下左右），single = 老的单键 J
+            const ARROWS = ['←', '↓', '↑', '→'];
+            // 每条轨一个颜色（像舞团那样一眼就分得出按哪个键）
+            const LANE_COLORS = [
+                { line: '90,200,250', solid: '#5ac8fa' },
+                { line: '72,222,160', solid: '#48d6a0' },
+                { line: '178,140,250', solid: '#b28cfa' },
+                { line: '250,112,132', solid: '#fa7084' },
+            ];
+            const LANES = ARROWS.length;
+            const KEY_LANE = {
+                ArrowLeft: 0, ArrowDown: 1, ArrowUp: 2, ArrowRight: 3,
+                KeyA: 0, KeyS: 1, KeyW: 2, KeyD: 3,
+            };
+            let mode = 'lanes';
+            let laneLast = [];
+            let fx = [];
+
             container.innerHTML = '';
             const root = document.createElement('div');
             root.style.cssText = [
@@ -70,8 +90,13 @@ export default function activate(folium) {
             bestEl.style.cssText = 'font:600 12px/1 ' + FONT + ';opacity:.5;margin-left:auto';
             bestEl.textContent = '最高 0';
 
+            const accEl = document.createElement('div');
+            accEl.style.cssText = 'font:600 12px/1 ' + FONT + ';opacity:.6';
+            accEl.textContent = '准确率 —';
+
             hud.appendChild(scoreEl);
             hud.appendChild(comboEl);
+            hud.appendChild(accEl);
             hud.appendChild(bestEl);
 
             const canvas = document.createElement('canvas');
@@ -81,13 +106,41 @@ export default function activate(folium) {
                 'box-shadow:inset 0 0 0 1px rgba(255,255,255,0.06)', 'cursor:pointer',
             ].join(';');
 
+            const foot = document.createElement('div');
+            foot.style.cssText = 'display:flex;align-items:center;gap:10px';
+
             const hint = document.createElement('div');
             hint.style.cssText = 'font-size:11px;opacity:.55;line-height:1.45';
-            hint.textContent = '拍点落下时按 J（或点画面）。判档：完美 ±60ms / 不错 ±120ms / 勉强 ±200ms。';
+
+            const modeBtn = document.createElement('button');
+            modeBtn.style.cssText = [
+                'flex:none', 'padding:4px 11px', 'border-radius:999px',
+                'border:1px solid rgba(255,255,255,0.18)', 'background:rgba(255,255,255,0.06)',
+                'color:inherit', `font:600 11px/1.4 ${FONT}`, 'cursor:pointer',
+            ].join(';');
+
+            const syncModeText = () => {
+                hint.textContent = mode === 'lanes'
+                    ? '箭头落到准线上时按对应方向键 ←↓↑→（WASD 也行，点那条轨也算）。判档：完美 ±60ms / 不错 ±120ms / 勉强 ±200ms。'
+                    : '拍点落下时按 J（或点画面）。判档：完美 ±60ms / 不错 ±120ms / 勉强 ±200ms。';
+                modeBtn.textContent = mode === 'lanes' ? '换成单键 J' : '换成方向键四轨';
+            };
+            syncModeText();
+
+            foot.appendChild(modeBtn);
+            foot.appendChild(hint);
+
+            modeBtn.addEventListener('click', () => {
+                mode = mode === 'lanes' ? 'single' : 'lanes';
+                laneLast.length = 0;
+                resetRun();
+                syncModeText();
+                try { void store?.set?.('mode', mode); } catch { /* 存不了就只在本轮用 */ }
+            });
 
             root.appendChild(hud);
             root.appendChild(canvas);
-            root.appendChild(hint);
+            root.appendChild(foot);
             container.appendChild(root);
 
             const g = canvas.getContext('2d');
@@ -155,29 +208,64 @@ export default function activate(folium) {
 
             const resetRun = () => {
                 notes.length = 0;
+                fx.length = 0;
+                laneLast.length = 0;
                 score = 0; combo = 0; maxCombo = 0; hits = 0; judged = 0;
                 settled = false;
                 scoreEl.textContent = '0';
                 comboEl.textContent = '连击 0';
+                accEl.textContent = '准确率 —';
             };
 
-            const hit = () => {
+            const updateAcc = () => {
+                accEl.textContent = judged > 0 ? `准确率 ${(hits / judged * 100).toFixed(1)}%` : '准确率 —';
+            };
+
+            /** 轨道中心 x（w 是画布像素宽）。 */
+            const laneX = (i, w) => {
+                const laneW = (w * 0.66) / LANES;
+                return w / 2 + (i - (LANES - 1) / 2) * laneW;
+            };
+
+            /**
+             * 每条轨用「曲目 + 拍点序号」算一个稳定的伪随机，同一首歌重开出现同样的箭头序列；
+             * 连着三次同一条轨会像“按住不动”，强制换一轨。
+             */
+            const laneOf = (index, kind) => {
+                const seed = `${songKey}#${index}${kind === 'down' ? 'd' : 'b'}`;
+                let h = 2166136261;
+                for (let k = 0; k < seed.length; k += 1) {
+                    h ^= seed.charCodeAt(k);
+                    h = Math.imul(h, 16777619);
+                }
+                let lane = (h >>> 0) % LANES;
+                const tail = laneLast.slice(-2);
+                if (tail.length === 2 && tail[0] === lane && tail[1] === lane) lane = (lane + 2) % LANES;
+                laneLast.push(lane);
+                if (laneLast.length > 12) laneLast.shift();
+                return lane;
+            };
+
+            /** lane 为 null 时（单键模式）按最近拍点判；给了 lane 只认那条轨上的拍点。 */
+            const hit = (lane = null) => {
                 const pos = lastPos;
                 if (!beats) return;
-                // 找最近的一个还没判过的拍点
-                let bestIdx = -1;
+                let bestNote = null;
                 let bestDelta = Infinity;
-                for (let i = 0; i < beats.times.length; i += 1) {
-                    const n = notes.find((x) => x.index === i && !x.judged);
-                    if (!n) continue;
+                for (const n of notes) {
+                    if (n.judged) continue;
+                    if (lane !== null && mode === 'lanes' && n.lane !== lane) continue;
                     const delta = Math.abs(n.time - pos) * 1000;
-                    if (delta < bestDelta) { bestDelta = delta; bestIdx = i; }
+                    if (delta < bestDelta) { bestDelta = delta; bestNote = n; }
                 }
-                if (bestIdx < 0 || bestDelta > WINDOWS[WINDOWS.length - 1].ms) return;
-                const note = notes.find((x) => x.index === bestIdx);
-                if (!note) return;
+                if (!bestNote || bestDelta > WINDOWS[WINDOWS.length - 1].ms) {
+                    // 空敲也给一下反馈，免得以为自己按坏了
+                    if (lane !== null) fx.push({ lane, at: performance.now(), tier: 'empty' });
+                    return;
+                }
                 const tier = WINDOWS.find((w) => bestDelta <= w.ms) || WINDOWS[WINDOWS.length - 1];
-                note.judged = true;
+                bestNote.judged = true;
+                bestNote.flash = { tier: tier.id, at: performance.now() };
                 judged += 1;
                 hits += 1;
                 combo += 1;
@@ -185,7 +273,8 @@ export default function activate(folium) {
                 score += tier.score + Math.min(50, combo * 2);
                 scoreEl.textContent = fmtScore(score);
                 comboEl.textContent = `连击 ${combo}`;
-                note.flash = { tier: tier.id, at: performance.now() };
+                updateAcc();
+                fx.push({ lane: bestNote.lane, at: performance.now(), tier: tier.id });
             };
 
             const resolveSong = async () => {
@@ -221,16 +310,70 @@ export default function activate(folium) {
 
                 g.clearRect(0, 0, w, h);
 
-                const judgementY = h * 0.78;
-                const pxPerSec = h * 0.36;
+                const judgementY = h * 0.76;
+                const pxPerSec = h * 0.34;
+                const now = performance.now();
+                const laneW = (w * 0.66) / LANES;
+
+                // 四轨底纹：每轨自己一层颜色，刚按过的那一轨会亮起来
+                if (mode === 'lanes') {
+                    for (let i = 0; i < LANES; i += 1) {
+                        const x = laneX(i, w);
+                        const color = LANE_COLORS[i];
+                        const lit = fx.some((f) => f.lane === i && now - f.at < 180);
+                        g.fillStyle = `rgba(${color.line},${lit ? 0.20 : 0.05})`;
+                        g.fillRect(x - laneW / 2 + 2 * dpr, 0, laneW - 4 * dpr, judgementY);
+                        g.strokeStyle = `rgba(${color.line},${lit ? 0.55 : 0.14})`;
+                        g.lineWidth = Math.max(1, dpr);
+                        g.beginPath();
+                        g.moveTo(x + laneW / 2, 0);
+                        g.lineTo(x + laneW / 2, judgementY);
+                        g.stroke();
+                    }
+                }
 
                 // 准线
                 g.strokeStyle = 'rgba(255,255,255,0.28)';
                 g.lineWidth = Math.max(1, dpr);
                 g.beginPath();
-                g.moveTo(w * 0.1, judgementY);
-                g.lineTo(w * 0.9, judgementY);
+                if (mode === 'lanes') {
+                    const left = laneX(0, w) - laneW / 2;
+                    g.moveTo(left, judgementY);
+                    g.lineTo(left + laneW * LANES, judgementY);
+                } else {
+                    g.moveTo(w * 0.1, judgementY);
+                    g.lineTo(w * 0.9, judgementY);
+                }
                 g.stroke();
+
+                // 判定线下方的方向键「键帽」：按对了整块亮色，按空只闪一圈浅光
+                if (mode === 'lanes') {
+                    const capW = laneW * 0.64;
+                    const capH = 26 * dpr;
+                    g.textAlign = 'center';
+                    g.textBaseline = 'middle';
+                    g.font = `700 ${Math.round(16 * dpr)}px ${FONT}`;
+                    for (let i = 0; i < LANES; i += 1) {
+                        const x = laneX(i, w);
+                        const color = LANE_COLORS[i];
+                        const recent = fx.filter((f) => f.lane === i && now - f.at < 220);
+                        const lit = recent.some((f) => f.tier !== 'empty');
+                        const capY = judgementY + 16 * dpr;
+                        g.beginPath();
+                        g.roundRect
+                            ? g.roundRect(x - capW / 2, capY, capW, capH, 8 * dpr)
+                            : g.rect(x - capW / 2, capY, capW, capH);
+                        g.fillStyle = lit ? `rgba(${color.line},0.9)` : `rgba(${color.line},0.16)`;
+                        g.fill();
+                        g.lineWidth = Math.max(1, dpr);
+                        g.strokeStyle = lit ? `rgba(255,255,255,0.9)` : `rgba(${color.line},0.5)`;
+                        g.stroke();
+                        g.fillStyle = lit ? 'rgba(20,22,30,0.95)' : `rgba(${color.line},0.9)`;
+                        g.fillText(ARROWS[i], x, capY + capH / 2 + dpr);
+                    }
+                    g.textAlign = 'left';
+                    g.textBaseline = 'alphabetic';
+                }
 
                 if (!beats) {
                     g.fillStyle = 'rgba(255,255,255,0.75)';
@@ -256,6 +399,7 @@ export default function activate(folium) {
                         index: i,
                         time: t,
                         kind: beats.kinds?.[i] === 1 ? 'down' : 'beat',
+                        lane: laneOf(i, beats.kinds?.[i] === 1 ? 'down' : 'beat'),
                         judged: false,
                         flash: null,
                     });
@@ -268,6 +412,7 @@ export default function activate(folium) {
                         judged += 1;
                         combo = 0;
                         comboEl.textContent = '连击 0';
+                        updateAcc();
                         note.flash = { tier: 'miss', at: performance.now() };
                     }
                 }
@@ -275,17 +420,45 @@ export default function activate(folium) {
                 for (const note of notes) {
                     const delta = note.time - pos;
                     const y = judgementY - delta * pxPerSec;
-                    if (y < -40 || y > h + 40) continue;
+                    if (y < -60 || y > h + 60) continue;
                     const isDown = note.kind === 'down';
-                    const size = (isDown ? 26 : 18) * dpr;
-                    const alpha = note.judged ? 0.22 : 1;
+                    const size = (isDown ? 34 : 26) * dpr;
+                    const x = mode === 'lanes' ? laneX(note.lane, w) : w / 2;
+                    const alpha = note.judged ? 0.16 : 1;
+                    const color = LANE_COLORS[note.lane] || LANE_COLORS[0];
                     g.globalAlpha = alpha;
-                    g.fillStyle = isDown ? 'rgba(255,214,120,0.95)' : 'rgba(255,255,255,0.92)';
-                    g.beginPath();
-                    g.roundRect
-                        ? g.roundRect(w / 2 - size / 2, y - size / 2, size, size, size * 0.3)
-                        : g.rect(w / 2 - size / 2, y - size / 2, size, size);
-                    g.fill();
+                    if (mode === 'lanes') {
+                        // 轨上的箭头块：底色就是这条轨的颜色，重拍外面再套一圈金边
+                        if (isDown) {
+                            g.strokeStyle = 'rgba(255,206,96,0.95)';
+                            g.lineWidth = Math.max(2, 2.5 * dpr);
+                            g.beginPath();
+                            g.roundRect
+                                ? g.roundRect(x - size / 2 - 3 * dpr, y - size / 2 - 3 * dpr, size + 6 * dpr, size + 6 * dpr, size * 0.4)
+                                : g.rect(x - size / 2 - 3 * dpr, y - size / 2 - 3 * dpr, size + 6 * dpr, size + 6 * dpr);
+                            g.stroke();
+                        }
+                        g.fillStyle = color.solid;
+                        g.beginPath();
+                        g.roundRect
+                            ? g.roundRect(x - size / 2, y - size / 2, size, size, size * 0.32)
+                            : g.rect(x - size / 2, y - size / 2, size, size);
+                        g.fill();
+                        g.fillStyle = 'rgba(18,20,28,0.92)';
+                        g.font = `700 ${Math.round(size * 0.66)}px ${FONT}`;
+                        g.textAlign = 'center';
+                        g.textBaseline = 'middle';
+                        g.fillText(ARROWS[note.lane], x, y + dpr);
+                        g.textAlign = 'left';
+                        g.textBaseline = 'alphabetic';
+                    } else {
+                        g.fillStyle = isDown ? 'rgba(255,206,96,0.96)' : 'rgba(255,255,255,0.90)';
+                        g.beginPath();
+                        g.roundRect
+                            ? g.roundRect(x - size / 2, y - size / 2, size, size, size * 0.32)
+                            : g.rect(x - size / 2, y - size / 2, size, size);
+                        g.fill();
+                    }
                     g.globalAlpha = 1;
 
                     if (note.flash) {
@@ -298,13 +471,31 @@ export default function activate(folium) {
                                 : note.flash.tier === 'perfect' ? 'rgba(140,240,180,0.95)'
                                 : note.flash.tier === 'good' ? 'rgba(160,200,255,0.95)' : 'rgba(255,220,150,0.95)';
                             const text = note.flash.tier === 'miss' ? '断' : (WINDOWS.find((x) => x.id === note.flash.tier)?.label || '');
-                            g.fillText(text, w / 2, judgementY - 34 * dpr - age * 26 * dpr);
+                            g.fillText(text, x, judgementY - 34 * dpr - age * 26 * dpr);
                             g.globalAlpha = 1;
                             g.textAlign = 'left';
                         } else {
                             note.flash = null;
                         }
                     }
+                }
+
+                // 命中涟漪：判对了在准线上扩一圈，空敲给一圈浅的
+                for (let i = fx.length - 1; i >= 0; i -= 1) {
+                    const f = fx[i];
+                    const age = (now - f.at) / 420;
+                    if (age >= 1) { fx.splice(i, 1); continue; }
+                    const x = mode === 'lanes' ? laneX(f.lane, w) : w / 2;
+                    const r = (10 + age * 34) * dpr;
+                    g.globalAlpha = (1 - age) * (f.tier === 'empty' ? 0.3 : 0.9);
+                    g.strokeStyle = f.tier === 'empty' ? 'rgba(255,255,255,0.8)'
+                        : f.tier === 'perfect' ? 'rgba(140,240,180,1)'
+                        : f.tier === 'good' ? 'rgba(160,200,255,1)' : 'rgba(255,220,150,1)';
+                    g.lineWidth = Math.max(1.5, 3 * dpr * (1 - age));
+                    g.beginPath();
+                    g.arc(x, judgementY, r, 0, Math.PI * 2);
+                    g.stroke();
+                    g.globalAlpha = 1;
                 }
 
                 // 结算：歌放完，当场入账（不等面板关掉）
@@ -336,13 +527,39 @@ export default function activate(folium) {
 
             const press = (ev) => {
                 if (ev && ev.type === 'keydown') {
-                    if (ev.code !== 'KeyJ') return;
                     // 长按的自动重复不算新的判定，按住一次只判一次
-                    if (ev.repeat) { ev.preventDefault(); return; }
+                    if (ev.repeat) {
+                        if (ev.code === 'KeyJ' || KEY_LANE[ev.code] !== undefined) ev.preventDefault();
+                        return;
+                    }
+                    const lane = KEY_LANE[ev.code];
+                    if (lane !== undefined) {
+                        ev.preventDefault();
+                        hit(mode === 'lanes' ? lane : null);
+                        return;
+                    }
+                    if (ev.code !== 'KeyJ') return;
                     ev.preventDefault();
+                    hit(null);
+                    return;
                 }
                 if (ev && ev.type === 'pointerdown' && ev.button !== 0) return;
-                hit();
+                if (mode === 'lanes') {
+                    // 点哪条轨就判哪条
+                    const r = canvas.getBoundingClientRect();
+                    const dpr = Math.min(2, window.devicePixelRatio || 1);
+                    const w = Math.max(200, Math.round(r.width * dpr));
+                    const cx = (ev.clientX - r.left) * dpr;
+                    let lane = 0;
+                    let dist = Infinity;
+                    for (let i = 0; i < LANES; i += 1) {
+                        const d = Math.abs(laneX(i, w) - cx);
+                        if (d < dist) { dist = d; lane = i; }
+                    }
+                    hit(lane);
+                    return;
+                }
+                hit(null);
             };
             canvas.addEventListener('pointerdown', press);
             const keyHandler = (ev) => {
@@ -356,6 +573,17 @@ export default function activate(folium) {
             ctx.onChange?.((() => { resolveSong().catch(() => {}); }));
 
             resolveSong().catch(() => {});
+
+            (async () => {
+                try {
+                    const saved = await store?.get?.('mode');
+                    if ((saved === 'lanes' || saved === 'single') && saved !== mode) {
+                        mode = saved;
+                        laneLast.length = 0;
+                        syncModeText();
+                    }
+                } catch { /* 读不到就用默认的四轨 */ }
+            })();
 
             return () => {
                 disposed = true;
