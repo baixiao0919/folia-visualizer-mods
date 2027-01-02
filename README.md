@@ -12,12 +12,15 @@
   <img src="https://img.shields.io/badge/beat--tap-1.1.1-e05d44?labelColor=555555" height="22" alt="beat-tap 1.1.1">
   <img src="https://img.shields.io/badge/radio--host-1.5.2-e05d44?labelColor=555555" height="22" alt="radio-host 1.5.2">
   <img src="https://img.shields.io/badge/sing--score-1.0.1-e05d44?labelColor=555555" height="22" alt="sing-score 1.0.1">
+  <img src="https://img.shields.io/badge/auto--fullscreen-1.0.0-e05d44?labelColor=555555" height="22" alt="auto-fullscreen 1.0.0">
+  <img src="https://img.shields.io/badge/loop--range-1.0.2-e05d44?labelColor=555555" height="22" alt="loop-range 1.0.2">
+  <img src="https://img.shields.io/badge/intro--skip-1.0.0-e05d44?labelColor=555555" height="22" alt="intro-skip 1.0.0">
   <img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@main/assets/badges/folia.png" height="22" alt="Folia >= 0.8.0">
   <img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@main/assets/badges/folium.png" height="22" alt="Folium 2.5">
   <img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@main/assets/badges/license.png" height="22" alt="MIT">
 </p>
 
-九个模组。文字PV 把 JIZURA 的整页编辑台搬进 Folia，播放页点一下就换一版画面；提示词把逐词打字、残影飞出、镜头推近做成一张极简的歌词卡片；MV 影院在进度条右侧加一枚按钮，点开就是这首歌的全窗 MV；MV 下载在播放条底部胶囊里放一枚通用导出键，任意歌词动画都能按当前画面导 MP4；导出瘦身盯住妙控窗的导出目录，录完落稳就自动压体积，画面不糊。新加的四件都在播放器面板的图标行里：歌词卡一键出分享图、打拍跟拍点打分、电台主播换歌即报幕、跟唱打分用麦克风给跟唱指数。各自独立安装、独立启用、独立卸载。
+十二个模组。文字PV 把 JIZURA 的整页编辑台搬进 Folia，播放页点一下就换一版画面；提示词把逐词打字、残影飞出、镜头推近做成一张极简的歌词卡片；MV 影院在进度条右侧加一枚按钮，点开就是这首歌的全窗 MV；MV 下载在播放条底部胶囊里放一枚通用导出键，任意歌词动画都能按当前画面导 MP4；导出瘦身盯住妙控窗的导出目录，录完落稳就自动压体积，画面不糊。新加的四件都在播放器面板的图标行里：歌词卡一键出分享图、打拍跟拍点打分、电台主播换歌即报幕、跟唱打分用麦克风给跟唱指数。另有三件只管播放本身、不占播放器界面：启动即全屏、A-B 循环、跳过片头。各自独立安装、独立启用、独立卸载。
 
 源码同时提交到 [folium-compound](https://github.com/chthollyphile/folium-compound) 审查收录。
 
@@ -62,9 +65,21 @@
     <td><b>跟唱打分</b><br><code>sing-score</code></td>
     <td>拿麦克风给一段跟唱打 0–100 分：实时显示音名与频率（如 <code>G#3 · 204Hz</code>）、音高折线、当前歌词行与音量。自相关估基频 80–1000 Hz 并做抛物线插值细化；开始时先量 1.2 秒环境噪声定阈值，不同麦克风增益不用手调。判分三项加权：出声率 0.5 / 跟句率 0.3 / 稳定度 0.2——<b>不打音准</b>，模组拿不到旋律曲线，硬判就是编。最高分按歌曲存在模组数据里。外放会把音乐当成你在唱，必须戴耳机。</td>
   </tr>
+  <tr>
+    <td><b>启动即全屏</b><br><code>auto-fullscreen</code></td>
+    <td>打开 Folia 就自动满屏：底下那条 Windows 任务栏、顶上那排窗口按钮都不再挡着画面。走的是宿主自己的全屏按钮，不改窗口设置、不联网；启动后只动作一次，自己退出全屏不会被顶回去。也可以在命令面板里随时切换（<code>auto-fullscreen-toggle</code> / <code>auto-fullscreen-enter</code>），设置里可关掉「启动时自动进」。</td>
+  </tr>
+  <tr>
+    <td><b>A-B 循环</b><br><code>loop-range</code></td>
+    <td>掐一段反复听：标好 A、B，播到 B 自动回 A，可设遍数自动停。练歌、跟唱、学外语、听 solo、调视觉效果都能用。区间按曲目记在本机，只调宿主的 seek，不改音频、不联网。按钮在播放条底部胶囊里，浮窗钉住不散，× 或 Esc 才关。</td>
+  </tr>
+  <tr>
+    <td><b>跳过片头</b><br><code>intro-skip</code></td>
+    <td>片头自动跳过 15 秒、片尾剩不到 N 秒提前切下一首、长音频记住上次听到哪儿下次接着放。三件事都只调宿主的 seek / next：不改音频文件、不跑音频分析、不联网。秒数与开关在「设置 → 模组 → 跳过片头」里调。</td>
+  </tr>
 </table>
 
-文字PV 与提示词都不需要账号。文字PV 的编辑台整页内置在模组里，提示词的 Pixi 运行时打在 `stage/stage.js` 里；歌词、主题四色与字体由 Folia 推入。唯一的网络请求是向 `cdn.jsdmirror.cn` 取 Folia 同款衬线字体（Noto Serif SC）垫底。字体上两者走两条路：文字PV 1.1.0 起不再自带字体系统，直接跟随 Folia 的主题字体；提示词仍可在样式设置里自己选一份本机字体文件。MV 下载同样不需要账号，导出只在本机完成。
+文字PV 与提示词都不需要账号。文字PV 的编辑台整页内置在模组里，提示词的 Pixi 运行时打在 `stage/stage.js` 里；歌词、主题四色与字体由 Folia 推入。唯一的网络请求是向 `cdn.jsdmirror.cn` 取 Folia 同款衬线字体（Noto Serif SC）垫底。字体上两者走两条路：文字PV 1.1.0 起不再自带字体系统，直接跟随 Folia 的主题字体；提示词仍可在样式设置里自己选一份本机字体文件。MV 下载同样不需要账号，导出只在本机完成。三件播放侧的（启动即全屏、A-B 循环、跳过片头）完全离线，只调宿主自己的接口。
 
 MV 影院按「换源」在各平台之间切换：酷狗、网易云、QQ 音乐走各自的公开网页端，B站走公开接口，并在本机起一个只放行 `*.bilivideo.com` 的小代理补 Referer。QQ / B站高清需要登录，登录只在模组自己开的窗口里扫码，凭证只落本机模组数据、不上传、不记日志；B站的赞 / 币 / 收藏 / 发弹幕只在你亲手点按钮时发生。不下载、不自动评论。
 
@@ -126,9 +141,28 @@ MV 影院按「换源」在各平台之间切换：酷狗、网易云、QQ 音�
   </tr>
 </table>
 
+## 三件播放侧的
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <a href="auto-fullscreen"><img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@main/auto-fullscreen/preview.jpg" width="300" alt="启动即全屏"></a><br>
+      <sub><b>启动即全屏</b> · <code>auto-fullscreen</code><br>设置页里的开关与两条命令</sub>
+    </td>
+    <td align="center" width="33%">
+      <a href="loop-range"><img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@main/loop-range/preview.jpg" width="300" alt="A-B 循环"></a><br>
+      <sub><b>A-B 循环</b> · <code>loop-range</code><br>标好 A / B 与遍数，循环播放</sub>
+    </td>
+    <td align="center" width="33%">
+      <a href="intro-skip"><img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@main/intro-skip/preview.jpg" width="300" alt="跳过片头"></a><br>
+      <sub><b>跳过片头</b> · <code>intro-skip</code><br>片头秒数、片尾提前切与续播开关</sub>
+    </td>
+  </tr>
+</table>
+
 ## 安装
 
-仓库不发 Release，版本用 tag 标记（`visualizer-kinetic-v*` / `visualizer-prompt-v*` / `kugou-mv-cinema-v*` / `mv-export-button-v*` / `export-shrink-v*` / `lyric-card-v*` / `beat-tap-v*` / `radio-host-v*` / `sing-score-v*`，具体号看上方徽章），代码以 `main` 为准。
+仓库不发 Release，版本用 tag 标记（`visualizer-kinetic-v*` / `visualizer-prompt-v*` / `kugou-mv-cinema-v*` / `mv-export-button-v*` / `export-shrink-v*` / `lyric-card-v*` / `beat-tap-v*` / `radio-host-v*` / `sing-score-v*` / `auto-fullscreen-v*` / `loop-range-v*` / `intro-skip-v*`，具体号看上方徽章），代码以 `main` 为准。
 
 1. 拿包：市场收录通过后，在 Folia「设置 → 模组 → 市场」里直接装；收录前用页面右上「Code → Download ZIP」取整仓。
 2. 装进去：把 `mod.json` 所在的整个目录复制到 `%APPDATA%\Folia\mods\`，或把打包好的 zip 直接拖进「设置 → 模组」面板。
@@ -167,6 +201,9 @@ lyric-card/            歌词卡：client.mjs 注册面板标签与 canvas 出�
 beat-tap/              打拍：client.mjs 注册面板标签，读宿主已存的拍点画四轨下落箭头并判分
 radio-host/            电台主播：client.mjs 监听换歌，算场景挑词、调 MiMo 出声、调 GLM 讲来处，按比例闪避
 sing-score/            跟唱打分：client.mjs 取麦克风、估基频、算跟唱指数
+auto-fullscreen/       启动即全屏：client.mjs 启动后找宿主自己的全屏按钮点一次，只动作一次
+loop-range/            A-B 循环：client.mjs 是播放条按钮与浮窗，按曲目记区间、到 B 回 A
+intro-skip/            跳过片头：client.mjs 监听播放位置，跳片头 / 提前切歌 / 长音频续播
 assets/                hero-4new.jpg 新四件头图、hero-3mods.jpg 旧头图、badges/ 徽章
 ```
 
@@ -177,6 +214,8 @@ assets/                hero-4new.jpg 新四件头图、hero-3mods.jpg 旧头图�
 - 「MV 影院」不含第三方库；片源来自酷狗 / 网易云 / QQ 音乐 / B站的公开网页端，版权归各平台与原版权方，模组只读调用、不缓存、不转存。
 - 「MV 下载」不含第三方库；调用本机已有的 ffmpeg 合音，画面与音频都只留在本机。
 - 「歌词卡」「打拍」「跟唱打分」不含第三方库：打分用 Web Audio 自己做自相关估频，画面全是 canvas 手绘。电台主播不含第三方库代码，语音走小米 MiMo 的公开接口、讲来处走智谱 GLM 的公开接口，密钥只进系统凭据库，不进仓库、不进模组数据文件。
+- 「启动即全屏」「A-B 循环」「跳过片头」不含第三方库，也不联网：只调宿主自己的全屏按钮与 seek / next，设置与区间存在宿主本地。
+
 - 桥接与接入代码以 MIT 发布，见 `LICENSE`。
 
 ## 图片
