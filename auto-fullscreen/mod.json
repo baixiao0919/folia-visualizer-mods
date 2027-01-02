@@ -1,0 +1,16 @@
+{
+  "folium": 2,
+  "folia": ">=0.8.6",
+  "repository": "https://github.com/baixiao0919/folia-visualizer-mods",
+  "bugs": "https://github.com/baixiao0919/folia-visualizer-mods/issues",
+  "id": "auto-fullscreen",
+  "name": "启动即全屏",
+  "version": "1.0.0",
+  "author": "baixiao",
+  "description": "打开 Folia 就自动满屏：底下那条 Windows 任务栏、顶上那排窗口按钮都不再挡着画面。走的是宿主自己的全屏按钮，不改窗口设置、不联网；也可以在命令面板里随时切换。",
+  "client": "client.mjs",
+  "preview": "preview.jpg",
+  "permissions": [
+    "filesystem.data"
+  ]
+}
