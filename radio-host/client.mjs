@@ -24,15 +24,52 @@ const FONT = '"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif';
 
 const pick = (list) => list[Math.floor(Math.random() * list.length)];
 
-const speakText = (text, rate) => new Promise((resolve) => {
+/**
+ * 只认系统里明确标为「本地」的语音（SpeechSynthesisVoice.localService === true）。
+ * 远程语音会把念到的歌名、歌手、专辑发到外部服务，和「不联网」不符，一律不用。
+ */
+const localVoices = () => {
     try {
-        if (!('speechSynthesis' in window)) { resolve(false); return; }
+        const all = window.speechSynthesis?.getVoices?.() || [];
+        return Array.from(all).filter((v) => v && v.localService === true);
+    } catch {
+        return [];
+    }
+};
+
+/** 语音列表第一次可能是空的，等一次 voiceschanged（最长 1.5 秒）。 */
+const localVoicesReady = () => new Promise((resolve) => {
+    const synth = window.speechSynthesis;
+    if (!synth || typeof synth.getVoices !== 'function') { resolve([]); return; }
+    if (localVoices().length) { resolve(localVoices()); return; }
+    let done = false;
+    const finish = () => {
+        if (done) return;
+        done = true;
+        try { synth.removeEventListener?.('voiceschanged', onChanged); } catch { /* 忽略 */ }
+        clearTimeout(timer);
+        resolve(localVoices());
+    };
+    const onChanged = () => { if (localVoices().length) finish(); };
+    const timer = setTimeout(finish, 1500);
+    try { synth.addEventListener?.('voiceschanged', onChanged); } catch { finish(); }
+});
+
+/** 本地中文语音；没有就返回 null，调用方只显示文字。 */
+const pickLocalZh = (voices) => {
+    const zh = voices.filter((v) => /^zh/i.test(String(v.lang || ''))
+        || /chinese|中文|普通话|國語|国语/i.test(String(v.name || '')));
+    return zh[0] || null;
+};
+
+const speakText = (text, rate, voice) => new Promise((resolve) => {
+    try {
+        if (!('speechSynthesis' in window) || !voice) { resolve(false); return; }
         window.speechSynthesis.cancel();
         const u = new SpeechSynthesisUtterance(text);
         u.lang = 'zh-CN';
         u.rate = rate;
-        const zh = (window.speechSynthesis.getVoices() || []).find((v) => /^zh/i.test(v.lang));
-        if (zh) u.voice = zh;
+        u.voice = voice;
         let done = false;
         const finish = () => { if (!done) { done = true; resolve(true); } };
         u.onend = finish;
@@ -133,12 +170,33 @@ export default function activate(folium) {
 
     let timer = null;
     let speaking = false;
-    let restoreVolume = null;
+    // 这次压低留下的现场：{ baseline, duckedTo }。只在音量还停在我们压下去的值时才还原。
+    let duckState = null;
+    let warnedNoVoice = false;
 
-    const restore = () => {
-        if (restoreVolume === null) return;
-        try { folium.playback?.setVolume?.(restoreVolume); } catch { /* 还原不了就算了 */ }
-        restoreVolume = null;
+    const readVolume = () => {
+        try {
+            const v = folium.playback?.getVolume?.();
+            return v && typeof v.volume === 'number' ? v.volume : null;
+        } catch { return null; }
+    };
+
+    const duck = (to) => {
+        const now = readVolume();
+        if (now === null || now <= to) return;
+        duckState = { baseline: now, duckedTo: to };
+        try { folium.playback.setVolume(to); } catch { duckState = null; }
+    };
+
+    const unduck = () => {
+        if (!duckState) return;
+        const st = duckState;
+        duckState = null;
+        const now = readVolume();
+        // 用户在这期间自己调过音量（已经不等于我们压下去的值）就不还原，别把他的手一键打回去
+        if (now !== null && Math.abs(now - st.duckedTo) < 1e-3) {
+            try { folium.playback.setVolume(st.baseline); } catch { /* 还原不了就算了 */ }
+        }
     };
 
     const announce = async (song) => {
@@ -154,19 +212,24 @@ export default function activate(folium) {
 
         toast(text);
 
-        if (cfg.duck) {
-            try {
-                const { volume } = folium.playback.getVolume() || {};
-                if (typeof volume === 'number' && volume > cfg.duckVolume) {
-                    restoreVolume = volume;
-                    folium.playback.setVolume(cfg.duckVolume);
-                }
-            } catch { /* 没权限就不压 */ }
+        // 只用明确标为本地的语音；没有本地中文语音就到此为止，只留文字，绝不退回系统默认（可能是远程）
+        const voice = ('speechSynthesis' in window) ? pickLocalZh(await localVoicesReady()) : null;
+        if (!voice) {
+            if (!warnedNoVoice) {
+                warnedNoVoice = true;
+                toast('系统里没有本地中文语音，报幕只显示文字。', 'info');
+            }
+            speaking = false;
+            return;
         }
 
-        await speakText(text, cfg.rate);
-        restore();
-        speaking = false;
+        if (cfg.duck) duck(cfg.duckVolume);
+        try {
+            await speakText(text, cfg.rate, voice);
+        } finally {
+            unduck();
+            speaking = false;
+        }
     };
 
     const onSong = (event) => {
@@ -179,7 +242,7 @@ export default function activate(folium) {
             let state = 'stopped';
             try { state = folium.playback.getState().state; } catch { state = 'stopped'; }
             if (state !== 'playing') return;
-            announce(event.song).catch(() => { speaking = false; restore(); });
+            announce(event.song).catch(() => { speaking = false; unduck(); });
         }, cfg.delayMs);
     };
 
@@ -195,7 +258,8 @@ export default function activate(folium) {
 
     folium.onDispose?.(() => {
         if (timer) clearTimeout(timer);
-        restore();
+        unduck();
+        speaking = false;
         try { window.speechSynthesis?.cancel?.(); } catch { /* 忽略 */ }
     });
 
