@@ -8,10 +8,10 @@
   <img src="https://img.shields.io/badge/kugou--mv--cinema-1.2.6-e05d44?labelColor=555555" height="22" alt="kugou-mv-cinema 1.2.6">
   <img src="https://img.shields.io/badge/mv--export--button-1.1.0-e05d44?labelColor=555555" height="22" alt="mv-export-button 1.1.0">
   <img src="https://img.shields.io/badge/export--shrink-1.1.0-e05d44?labelColor=555555" height="22" alt="export-shrink 1.1.0">
-  <img src="https://img.shields.io/badge/lyric--card-1.0.0-e05d44?labelColor=555555" height="22" alt="lyric-card 1.0.0">
-  <img src="https://img.shields.io/badge/beat--tap-1.0.0-e05d44?labelColor=555555" height="22" alt="beat-tap 1.0.0">
-  <img src="https://img.shields.io/badge/radio--host-1.0.0-e05d44?labelColor=555555" height="22" alt="radio-host 1.0.0">
-  <img src="https://img.shields.io/badge/sing--score-1.0.0-e05d44?labelColor=555555" height="22" alt="sing-score 1.0.0">
+  <img src="https://img.shields.io/badge/lyric--card-1.0.1-e05d44?labelColor=555555" height="22" alt="lyric-card 1.0.1">
+  <img src="https://img.shields.io/badge/beat--tap-1.0.1-e05d44?labelColor=555555" height="22" alt="beat-tap 1.0.1">
+  <img src="https://img.shields.io/badge/radio--host-1.0.1-e05d44?labelColor=555555" height="22" alt="radio-host 1.0.1">
+  <img src="https://img.shields.io/badge/sing--score-1.0.1-e05d44?labelColor=555555" height="22" alt="sing-score 1.0.1">
   <img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@main/assets/badges/folia.png" height="22" alt="Folia >= 0.8.0">
   <img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@main/assets/badges/folium.png" height="22" alt="Folium 2.5">
   <img src="https://gcore.jsdelivr.net/gh/baixiao0919/folia-visualizer-mods@main/assets/badges/license.png" height="22" alt="MIT">
