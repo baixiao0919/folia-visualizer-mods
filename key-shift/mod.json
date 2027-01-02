@@ -1,0 +1,14 @@
+{
+  "folium": 2,
+  "folia": ">=0.8.0",
+  "id": "key-shift",
+  "name": "升调降调",
+  "version": "1.0.0",
+  "author": "baixiao",
+  "description": "播放条底部胶囊里的升调/降调按钮：±6 半音按半音调，只变调、不变速，节奏和时长不动；全局一个默认调值，单独调过的歌各自记住。点按钮开会弹窗，加减、拖条都即时生效。桌面端，实时处理，不写歌、不改文件。",
+  "preview": "preview.jpg",
+  "client": "client.mjs",
+  "permissions": [
+    "filesystem.data"
+  ]
+}
