@@ -1,0 +1,18 @@
+{
+  "folium": 2,
+  "folia": ">=0.8.6",
+  "repository": "https://github.com/baixiao0919/folia-visualizer-mods",
+  "bugs": "https://github.com/baixiao0919/folia-visualizer-mods/issues",
+  "id": "loop-range",
+  "name": "A-B 循环",
+  "version": "1.0.2",
+  "author": "baixiao",
+  "description": "掐一段反复听：标好 A、B，播到 B 自动回 A，可设遍数自动停。练歌、跟唱、学外语、听 solo、调视觉效果都能用。区间按曲目记在本机，只调宿主的 seek，不改音频、不联网。桌面端。",
+  "client": "client.mjs",
+  "preview": "preview.jpg",
+  "permissions": [
+    "playback.control",
+    "filesystem.data"
+  ]
+}
+
