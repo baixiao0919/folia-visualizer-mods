@@ -98,6 +98,7 @@ export default function activate(folium) {
         icon: 'mic',
         order: 370,
         mount(container, ctx) {
+            let disposed = false;
             const root = el('div', `display:flex;flex-direction:column;gap:10px;width:100%;height:100%;box-sizing:border-box;padding:16px;font-family:${FONT};color:#fff;`);
 
             const head = el('div', 'display:flex;align-items:flex-end;gap:12px;');
@@ -126,6 +127,9 @@ export default function activate(folium) {
             const ctx2d = canvas.getContext('2d');
             const state = {
                 active: false,
+                starting: false,
+                // 每次开始领一个会话号：异步回来的每一步都先核对，过期就整条链路作废
+                session: 0,
                 stream: null,
                 audioCtx: null,
                 analyser: null,
@@ -328,32 +332,46 @@ export default function activate(folium) {
                 state.raf = requestAnimationFrame(loop);
             };
 
+            /**
+             * 停掉这一轮的一切：作废会话（路上所有 await 全部作废）、停音轨、关上下文、停定时器。
+             * 幂等，重复调用没有副作用。
+             */
             const cleanup = () => {
+                state.session += 1;
+                state.starting = false;
+                state.active = false;
                 if (state.raf) cancelAnimationFrame(state.raf);
                 state.raf = 0;
                 if (state.timer) clearInterval(state.timer);
                 state.timer = 0;
-                if (state.stream) state.stream.getTracks().forEach((t) => t.stop());
+                if (state.stream) {
+                    try {
+                        state.stream.getTracks().forEach((t) => { try { t.stop(); } catch { /* 忽略 */ } });
+                    } catch { /* 忽略 */ }
+                }
                 state.stream = null;
-                if (state.audioCtx) { state.audioCtx.close().catch(() => {}); }
+                if (state.audioCtx) {
+                    try { state.audioCtx.close().catch(() => {}); } catch { /* 忽略 */ }
+                }
                 state.audioCtx = null;
                 state.analyser = null;
-                state.active = false;
             };
 
             const finish = async (manual) => {
+                if (!state.active && !state.starting) return;
                 const res = computeScore();
                 const elapsed = (Date.now() - state.startedAt) / 1000;
+                const frames = state.frames;
+                const song = songOf();
+                const key = keyOf(song);
                 cleanup();
                 btn.textContent = '开始跟唱';
                 hint.textContent = '戴耳机唱，外放会把歌吃进麦克风。';
                 if (!manual && elapsed < 8) return;
-                if (state.frames < 240) {
+                if (frames < 240) {
                     hint.textContent = '唱得太短（不足 5 秒），这次不记分。';
                     return;
                 }
-                const song = songOf();
-                const key = keyOf(song);
                 let bestLine = '';
                 if (key) {
                     try {
@@ -362,9 +380,10 @@ export default function activate(folium) {
                             await folium.storage.set(`best:${key}`, res.score);
                             bestLine = typeof prev === 'number' ? ` · 破了之前的 ${prev}` : ' · 首次记录';
                         }
-                        bestEl.textContent = `最高 ${Math.max(res.score, typeof prev === 'number' ? prev : 0)}`;
+                        if (!disposed) bestEl.textContent = `最高 ${Math.max(res.score, typeof prev === 'number' ? prev : 0)}`;
                     } catch { /* 存不了就不存 */ }
                 }
+                if (disposed) return;
                 const parts = [`出声 ${Math.round(res.voicedRatio * 100)}%`, `跟句 ${res.lineRate == null ? '—' : Math.round(res.lineRate * 100) + '%'}`, `稳 ${Math.round(res.stability * 100)}%`];
                 try {
                     folium.ui.toast(`跟唱 ${res.score} 分 · ${grade(res.score)}（${parts.join(' / ')}）${bestLine}`, { type: 'success', durationMs: 5200 });
@@ -373,15 +392,28 @@ export default function activate(folium) {
             };
 
             const start = async () => {
-                if (state.active) return;
+                if (state.active || state.starting) return;
+                state.starting = true;
+                const my = (state.session += 1);
+                const expired = () => disposed || my !== state.session;
                 btn.textContent = '结束并结算';
                 hint.textContent = '正在打开麦克风…';
                 try {
                     const stream = await navigator.mediaDevices.getUserMedia({
                         audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
                     });
+                    // 授权对话框开着的这段时间里，面板可能已经关了、或者换歌结算过了：这条流直接停掉
+                    if (expired()) {
+                        try { stream.getTracks().forEach((t) => { try { t.stop(); } catch { /* 忽略 */ } }); } catch { /* 忽略 */ }
+                        return;
+                    }
+                    // 先登记，后面任何一步出错 cleanup 都能把它收走
+                    state.stream = stream;
                     const ac = new (window.AudioContext || window.webkitAudioContext)();
+                    state.audioCtx = ac;
                     if (ac.state === 'suspended') { try { await ac.resume(); } catch { /* 忽略 */ } }
+                    if (expired()) { cleanup(); return; }
+
                     const src = ac.createMediaStreamSource(stream);
                     const analyser = ac.createAnalyser();
                     analyser.fftSize = 2048;
@@ -394,20 +426,29 @@ export default function activate(folium) {
                     pre.connect(analyser);
                     analyser.connect(gain);
                     gain.connect(ac.destination);
-                    state.stream = stream;
-                    state.audioCtx = ac;
+
                     state.analyser = analyser;
                     state.buf = new Float32Array(analyser.fftSize);
-                    Object.assign(state, { frames: 0, voiced: 0, pitches: [], trace: [], startedAt: Date.now(), active: true, heard: false, ticks: 0, cal: [], threshold: 0, floor: 0 });
+                    Object.assign(state, {
+                        frames: 0, voiced: 0, pitches: [], trace: [], startedAt: Date.now(),
+                        heard: false, ticks: 0, cal: [], threshold: 0, floor: 0,
+                    });
                     state.hintEl = hint;
+
                     await loadLines();
+                    if (expired()) { cleanup(); return; }
                     await loadBest();
-                    hint.textContent = `在唱了。跟着歌词走，歌放完点「结束并结算」。`;
+                    if (expired()) { cleanup(); return; }
+
+                    hint.textContent = '在唱了。跟着歌词走，歌放完点「结束并结算」。';
                     try {
                         const tr = stream.getAudioTracks()[0];
                         state.diag = `设备:${tr ? tr.label.slice(0, 18) : '无'} 状态:${tr ? tr.readyState : '-'} ctx:${ac.state} ${ac.sampleRate}Hz`;
                     } catch { state.diag = ''; }
-                    state.timer = setInterval(analyse, 60);
+
+                    state.starting = false;
+                    state.active = true;
+                    state.timer = setInterval(() => { if (my === state.session) analyse(); }, 60);
                     loop();
                 } catch (err) {
                     cleanup();
@@ -424,10 +465,16 @@ export default function activate(folium) {
             // 换歌自动结算并重开
             const disposers = [];
             try {
-                disposers.push(folium.events.on('lyrics.loaded', () => { if (state.active) loadLines().catch(() => {}); }));
+                disposers.push(folium.events.on('lyrics.loaded', () => {
+                    if (!state.active) return;
+                    const my = state.session;
+                    loadLines()
+                        .then(() => { if (!disposed && my === state.session && state.active) draw(); })
+                        .catch(() => {});
+                }));
                 disposers.push(folium.events.on('playback.songChanged', () => {
-                    if (state.active) { finish(true).catch(() => {}); }
-                    loadBest().catch(() => {});
+                    if (state.active || state.starting) { finish(true).catch(() => {}); }
+                    if (!disposed) loadBest().catch(() => {});
                 }));
             } catch { /* 事件不可用就手动点 */ }
 
@@ -435,6 +482,7 @@ export default function activate(folium) {
             draw();
 
             ctx.onDispose?.(() => {
+                disposed = true;
                 cleanup();
                 disposers.forEach((d) => { try { d && d.dispose && d.dispose(); } catch { /* 忽略 */ } });
                 root.remove();
