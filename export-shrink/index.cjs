@@ -31,7 +31,8 @@ const defaults = {
   extraDirs: '',
   ffmpegPath: '',
   replaceOriginal: false,
-  watchVideosRoot: true,
+  // 「视频」根目录里可能混着别的软件写的片子，默认不盯；要用得自己打开一次。
+  watchVideosRoot: false,
 };
 
 const exists = async (p) => {
@@ -227,9 +228,10 @@ module.exports = (api) => {
   let scanning = false;
   let busy = false;
   const watching = new Map(); // fullPath -> { size, firstSeen }
-  const known = new Set(); // 上一轮扫到过的文件（用来判定哪些是新出现的）
   const arrivals = new Set(); // 运行期间新出现的文件（自动处理的唯一来源）
-  let bootstrapped = false;
+  // 每个目录各自一份「上次成功扫描」的基线：目录里原有的片子永远不算新导出。
+  // 目录读失败时保留原基线，恢复后照旧比对，不会把老片当成新片。
+  const baselines = new Map(); // dir -> { at, files: Map<name, { size, mtimeMs }> }
   // 用户手动点「扫描现有视频」时放行一段时间：落稳要两轮轮询，只放行一轮会把刚认下的文件丢掉。
   let existingUntil = 0;
   let done = new Set();
@@ -549,14 +551,20 @@ module.exports = (api) => {
       const dirs = await watchDirs();
       const now = Date.now();
       const ready = [];
+      const candidates = [];
+      const stats = new Map(); // fullPath -> stat（本轮实际读到的文件）
       let pendingNewest = 0;
       const seen = new Set();
 
       for (const dir of dirs) {
-        let entries = [];
-        try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { continue; }
+        if (disposed) break;
+        let entries = null;
+        try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { entries = null; }
+        // 读不到就带着原基线等下一轮：绝不把目录里已有的老片当成刚出现的新片
+        if (!entries) continue;
+
+        const present = new Map(); // name -> { full, stat }
         for (const entry of entries) {
-          if (disposed) break;
           if (!entry.isFile()) continue;
           const name = entry.name;
           if (name.startsWith('.') || name.startsWith('~')) continue;
@@ -567,40 +575,75 @@ module.exports = (api) => {
           // 本模组自己的产物与临时文件：一律不碰（半路被打断的临时文件也不替别人删）
           if (OWN_TEMP.test(name)) continue;
           if (/瘦身/.test(name)) continue;
+          const stat = await fsp.stat(full).catch(() => null);
+          if (!stat) continue;
+          present.set(name, { full, stat });
+          stats.set(full, stat);
+        }
 
-          let stat;
-          try { stat = await fsp.stat(full); } catch { continue; }
-          // 键必须带 size + mtime：只按路径记，失败的文件下一轮就对不上，会被反复重跑。
-          if (done.has(keyOf(full, stat))) { arrivals.delete(full); continue; }
-          // 处理范围：只认「运行期间新出现的文件」；目录里原有的历史片要用户手动放行
-          if (!bootstrapped) continue;
-          if (Date.now() >= existingUntil && !arrivals.has(full)) continue;
-          if (stat.mtimeMs > now - SETTLE_MS) { if (stat.mtimeMs > pendingNewest) pendingNewest = stat.mtimeMs; continue; } // 可能还在写
-          const prev = watching.get(full);
-          if (!prev || prev.size !== stat.size) {
-            watching.set(full, { size: stat.size, firstSeen: now });
-            if (stat.mtimeMs > pendingNewest) pendingNewest = stat.mtimeMs;
-            continue;
+        // 本目录第一次成功扫描：先把里面已有的片子全部记成基线，一个都不动。
+        // 运行中新冒出来的目录（含用户刚填的目录、重新打开的「视频」根目录、重启监控后第一次扫到）
+        // 走的都是这一步，所以目录里的老片永远不会被当成新导出。
+        // 唯一例外是「此刻还在写」的那份（mtime 就在刚刚），那是正在进行的导出。
+        const base = baselines.get(dir);
+        if (!base) {
+          const freshBase = { at: now, files: new Map() };
+          for (const [name, item] of present) {
+            freshBase.files.set(name, { size: item.stat.size, mtimeMs: item.stat.mtimeMs });
+            if (item.stat.mtimeMs >= now - SETTLE_MS) arrivals.add(item.full);
           }
-          if (now - prev.firstSeen < SETTLE_MS) { if (stat.mtimeMs > pendingNewest) pendingNewest = stat.mtimeMs; continue; }
-          watching.delete(full);
-          ready.push({ full, stat });
+          baselines.set(dir, freshBase);
+        } else {
+          for (const [name, item] of present) {
+            const stat = item.stat;
+            const prev = base.files.get(name);
+            // 只有「建基线之后被写过」的文件才算运行期间的新导出：
+            // 目录里原有的老片、读失败恢复后重新看到的老片、新出现目录里的老片，mtime 都早于基线。
+            const fresh = stat.mtimeMs >= base.at - SETTLE_MS;
+            const changed = !prev || prev.size !== stat.size || Math.abs(prev.mtimeMs - stat.mtimeMs) > 1000;
+            if (!changed) continue;
+            base.files.set(name, { size: stat.size, mtimeMs: stat.mtimeMs });
+            if (!fresh) continue; // 挪回来 / 改名但内容是老的，只更新基线，不入队
+            arrivals.add(item.full);
+          }
+          // 目录里已经不存在的文件从基线里清掉；读失败的目录整份基线原样保留。
+          for (const name of [...base.files.keys()]) if (!present.has(name)) base.files.delete(name);
         }
       }
 
-      // 第一轮只用来认路：把启动前就在目录里的文件全部记成「已知」，不当作新导出。
-      // 但这一轮之后新冒出来的文件要能认出来，所以新文件在下面按「未被 known 记录」判定。
-      if (!bootstrapped) {
-        for (const full of seen) known.add(full);
-        bootstrapped = true;
-        return;
+      for (const full of [...arrivals]) if (!seen.has(full)) arrivals.delete(full);
+      for (const full of [...watching.keys()]) if (!seen.has(full)) watching.delete(full);
+
+      // 队列里的片子每轮都要重新进候选：落稳判定需要连着几轮看到同一份文件
+      for (const full of arrivals) {
+        const stat = stats.get(full);
+        if (stat) candidates.push({ full, stat, isNew: true });
       }
-      for (const full of seen) {
-        if (known.has(full)) continue;
-        known.add(full);
-        arrivals.add(full); // 运行期间新出现
+      // 用户手动放行的窗口里，目录里原有的老片也一起当候选（仍需走落稳与查重）
+      if (Date.now() < existingUntil) {
+        const queued = new Set(candidates.map((c) => c.full));
+        for (const [full, stat] of stats) if (!queued.has(full)) candidates.push({ full, stat, isNew: false });
       }
-      for (const full of [...known]) if (!seen.has(full)) { known.delete(full); arrivals.delete(full); watching.delete(full); }
+
+      for (const item of candidates) {
+        if (disposed) break;
+        const full = item.full;
+        const stat = item.stat;
+        // 处理范围：只认「运行期间新出现的文件」；目录里原有的历史片要用户手动放行
+        if (!item.isNew && Date.now() >= existingUntil) continue;
+        // 键必须带 size + mtime：只按路径记，失败的文件下一轮就对不上，会被反复重跑。
+        if (done.has(keyOf(full, stat))) { arrivals.delete(full); continue; }
+        if (stat.mtimeMs > now - SETTLE_MS) { if (stat.mtimeMs > pendingNewest) pendingNewest = stat.mtimeMs; continue; } // 可能还在写
+        const prev = watching.get(full);
+        if (!prev || prev.size !== stat.size) {
+          watching.set(full, { size: stat.size, firstSeen: now });
+          if (stat.mtimeMs > pendingNewest) pendingNewest = stat.mtimeMs;
+          continue;
+        }
+        if (now - prev.firstSeen < SETTLE_MS) { if (stat.mtimeMs > pendingNewest) pendingNewest = stat.mtimeMs; continue; }
+        watching.delete(full);
+        ready.push({ full, stat });
+      }
 
       // 先扫完所有目录再动手：刚导出的新片可能还在落盘（这一轮被跳过的正是它），
       // 若边扫边压，目录里的旧片会先把位置占住，新导出的就得排到后面去。
@@ -645,7 +688,8 @@ module.exports = (api) => {
     next.ssimMin = Math.max(0.9, Math.min(0.999, Number(next.ssimMin) || 0.98));
     next.psnrMin = Math.max(30, Math.min(60, Number(next.psnrMin) || 45));
     next.mode = next.mode === 'visual' ? 'visual' : 'lossless';
-    next.watchVideosRoot = next.watchVideosRoot !== false;
+    // 「视频」根目录必须用户明确打开才盯：里面可能混着别的软件写的片子。
+    next.watchVideosRoot = next.watchVideosRoot === true;
     const changed = JSON.stringify(next) !== JSON.stringify(config);
     config = next;
     if (changed) { done = new Set(); doneLoaded = false; watching.clear(); }

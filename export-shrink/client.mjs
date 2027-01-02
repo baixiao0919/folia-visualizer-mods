@@ -118,7 +118,7 @@ export default function activate(folium) {
       extraDirs: String(values.extraDirs || ''),
       ffmpegPath: cleanPath(values.ffmpegPath),
       replaceOriginal: values.replaceOriginal === true,
-      watchVideosRoot: values.watchVideosRoot !== false,
+      watchVideosRoot: values.watchVideosRoot === true,
     };
   };
 
@@ -158,12 +158,12 @@ export default function activate(folium) {
         {
           key: 'watchVideosRoot',
           type: 'boolean',
-          label: { 'zh-CN': '盯「视频」根目录', en: 'Watch the Videos folder' },
+          label: { 'zh-CN': '整个「视频」根目录也纳入监控', en: 'Also watch the whole Videos folder' },
           description: {
-            'zh-CN': '妙控窗「导出视频」默认存到系统「视频」目录，所以要盯它。关掉后只盯「视频\\Folia Exports」、文字PV 导出目录和下面自己填的目录。',
-            en: 'Remote Window exports land in Videos by default. Turn off to leave only Videos\\Folia Exports, the 文字PV export folder and the folders you list below.',
+            'zh-CN': '默认关。打开后「视频」根目录里新出现的任何视频（包括别的软件刚下好的片子）都会被当成新导出处理，配合「替换原片」还会移动原文件。一般只需要盯「视频\\Folia Exports」；妙控窗把片子存到「视频」根目录时再打开它。',
+            en: 'Off by default. When on, any new video anywhere under the Videos folder counts as an export, and with "replace original" on the source file gets moved. Normally you only need Videos\\Folia Exports.',
           },
-          defaultValue: true,
+          defaultValue: false,
         },
         {
           key: 'mode',
@@ -229,8 +229,8 @@ export default function activate(folium) {
           type: 'text',
           label: { 'zh-CN': '另外盯的目录（每行一个）', en: 'Extra folders (one per line)' },
           description: {
-            'zh-CN': '默认盯「视频\\Folia Exports」、「视频」根目录和文字PV 记下的导出目录——妙控窗的「导出视频」默认就存到「视频」。存到别处时把目录贴这里；贴进来的目录同样只处理新出现的文件。',
-            en: 'By default it watches Videos\\Folia Exports, the Videos folder and the folder 文字PV remembers. Paste other export folders here; they follow the same new-files-only rule.',
+            'zh-CN': '默认盯「视频\\Folia Exports」和文字PV 记下的导出目录（「视频」根目录默认不盯，要盯请在上一条打开）。存到别处时把目录贴这里；贴进来的目录同样只处理新出现的文件，目录里原有的老片一律不动。',
+            en: 'By default it watches Videos\\Folia Exports and the folder 文字PV remembers (the Videos root stays off unless you enable it above). Paste other export folders here; they follow the same new-files-only rule.',
           },
           defaultValue: '',
         },
